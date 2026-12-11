@@ -1,24 +1,45 @@
-const BASE = (import.meta.env.VITE_API_URL ?? 'https://myapp-ufla.onrender.com').replace(/\/$/, '');
-let token = sessionStorage.getItem('sai_token') || '';
-export type Health = { status: 'online' | 'offline' | 'checking'; time?: string; service?: string };
-const call = async (path: string, body?: unknown, auth = true) => {
-  const r = await fetch(BASE + path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(auth && token ? { Authorization: `Bearer ${token}` } : {}) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
-  return j;
+const BASE = (import.meta.env.VITE_API_URL || 'https://myapp-ufla.onrender.com').replace(/\/$/, '');
+const TOKEN_KEY = 'shrikantai_growth_token';
+let token = sessionStorage.getItem(TOKEN_KEY) || '';
+
+export type LeadStatus = 'new' | 'qualified' | 'contacted' | 'proposal' | 'negotiation' | 'won' | 'lost';
+export type Lead = {
+  id: string; name: string; website: string; industry: string; location: string; contact: string;
+  email: string; phone: string; need: string; evidence: string; sourceUrl: string; fitScore: number;
+  estimatedValue: number; status: LeadStatus; notes: string; createdAt: string; updatedAt: string;
 };
-export const getHealth = async (): Promise<Health> => {
-  const h = await call('/health', undefined, false);
-  return { status: h.status === 'ok' ? 'online' : 'offline', time: h.time, service: h.service };
-};
+export type Proposal = { id: string; leadId: string; leadName: string; service: string; content: string; status: string; createdAt: string };
+export type Followup = { id: string; leadId: string; leadName: string; note: string; dueAt: string; done: boolean; createdAt: string };
+
+async function call<T>(path: string, options: { method?: string; body?: unknown; auth?: boolean } = {}): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (options.auth !== false && token) headers.Authorization = `Bearer ${token}`;
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}${path}`, { method: options.method || (options.body ? 'POST' : 'GET'), headers, ...(options.body ? { body: JSON.stringify(options.body) } : {}) });
+  } catch { throw new Error('API connection failed. Check internet or Render service status.'); }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+  return data as T;
+}
+
 export const login = async (user: string, password: string) => {
-  const response = await call('/auth/login', { user, password }, false);
-  token = response.token;
-  sessionStorage.setItem('sai_token', token);
+  const result = await call<{ token: string; user: string }>('/auth/login', { body: { user, password }, auth: false });
+  token = result.token; sessionStorage.setItem(TOKEN_KEY, token); return result;
 };
-export const logout = () => { token = ''; sessionStorage.removeItem('sai_token'); };
-export const automate = (task: string, text: string) => call('/automate', { task, text });
+export const logout = () => { token = ''; sessionStorage.removeItem(TOKEN_KEY); };
+export const isLoggedIn = () => Boolean(token);
+export const getBootstrap = () => call<any>('/api/bootstrap');
+export const getLeads = (q = '', status = 'all') => call<{ leads: Lead[] }>(`/api/leads?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`);
+export const createLead = (lead: Partial<Lead>) => call<{ lead: Lead }>('/api/leads', { body: lead });
+export const updateLead = (id: string, changes: Partial<Lead>) => call<{ lead: Lead }>(`/api/leads/${id}`, { method: 'PATCH', body: changes });
+export const deleteLead = (id: string) => call<{ ok: boolean }>(`/api/leads/${id}`, { method: 'DELETE' });
+export const discover = (params: { city: string; service: string; industry: string; count: number }) => call<{ added: Lead[]; totalFound: number; sources: { title: string; uri: string }[]; note: string }>('/api/agents/discover', { body: params });
+export const createProposal = (leadId: string, service: string, offer: string) => call<{ proposal: Proposal }>('/api/agents/proposal', { body: { leadId, service, offer } });
+export const getProposals = () => call<{ proposals: Proposal[] }>('/api/proposals');
+export const updateProposal = (id: string, changes: Partial<Proposal>) => call<{ proposal: Proposal }>(`/api/proposals/${id}`, { method: 'PATCH', body: changes });
+export const getFollowups = () => call<{ followups: Followup[] }>('/api/followups');
+export const createFollowup = (leadId: string, dueAt: string, note: string) => call<{ followup: Followup }>('/api/followups', { body: { leadId, dueAt, note } });
+export const updateFollowup = (id: string, done: boolean) => call<{ followup: Followup }>(`/api/followups/${id}`, { method: 'PATCH', body: { done } });
+export const getDailyPlan = () => call<{ plan: string; dueFollowups: number; generatedAt: string }>('/api/agents/daily-plan', { body: {} });
+export const health = () => call<{ ok: boolean; timestamp: string; aiConfigured: boolean }>('/health', { auth: false });
