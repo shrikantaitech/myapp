@@ -59,7 +59,12 @@ const supabaseHeaders = supabaseEnabled ? {
 if (supabaseEnabled) {
   try {
     const response = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/growth_os?id=eq.1&select=data`, { headers: supabaseHeaders });
-    if (!response.ok) throw new Error(`Supabase read failed (${response.status})`);
+    if (!response.ok) {
+  const detail = await response.text();
+  throw new Error(
+    `Supabase read failed (${response.status}): ${detail.slice(0, 500)}`
+  );
+}
     const rows = await response.json();
     if (rows[0]?.data) db = { ...emptyDb(), ...rows[0].data };
     else {
