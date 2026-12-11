@@ -48,10 +48,13 @@ try {
 }
 const supabaseEnabled = Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
 
+
 const supabaseHeaders = supabaseEnabled ? {
   apikey: SUPABASE_SERVICE_ROLE_KEY,
+  Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
   'Content-Type': 'application/json'
 } : {};
+
 
 if (supabaseEnabled) {
   try {
