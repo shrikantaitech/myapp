@@ -47,7 +47,12 @@ try {
   console.error('Could not read local data store. Starting with an empty store.', error.message);
 }
 const supabaseEnabled = Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
-const supabaseHeaders = supabaseEnabled ? { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' } : {};
+
+const supabaseHeaders = supabaseEnabled ? {
+  apikey: SUPABASE_SERVICE_ROLE_KEY,
+  'Content-Type': 'application/json'
+} : {};
+
 if (supabaseEnabled) {
   try {
     const response = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/growth_os?id=eq.1&select=data`, { headers: supabaseHeaders });
