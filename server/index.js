@@ -30,8 +30,11 @@ const PII = [
   [/\b(?:\d[ -]?){13,16}\b/g, '[CARD]'],
 ];
 const redact = (t) => PII.reduce((s, [re, tag]) => s.replace(re, tag), t);
-const audit = (e) => fs.appendFileSync('audit.log', JSON.stringify({ ts: new Date().toISOString(), ...e }) + '\n');
-
+const audit = (e) => {
+  const line = JSON.stringify({ ts: new Date().toISOString(), ...e });
+  console.log(line);
+  try { fs.appendFileSync('audit.log', line + '\n'); } catch {}
+};
 const app = express();
 app.set('trust proxy', 1);
 app.use(helmet());
