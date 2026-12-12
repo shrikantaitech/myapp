@@ -187,18 +187,65 @@ const geoCache = new Map();
 const osmResultsCache = new Map();
 const osmHeaders = { 'User-Agent': 'ShrikantAI-GrowthOS/3.0 (public OpenStreetMap business discovery)', 'Accept': 'application/json' };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function readJsonResponse(response, serviceName) {
+  const contentType = response.headers.get('content-type') || '';
+  const body = await response.text();
+
+  if (!response.ok) {
+    throw new Error(`${serviceName} returned HTTP ${response.status}.`);
+  }
+
+  const trimmed = body.trim();
+
+  if (!trimmed || trimmed.startsWith('<') ||
+      contentType.includes('xml') || contentType.includes('html')) {
+    throw new Error(`${serviceName} returned XML/HTML instead of JSON.`);
+  }
+
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    throw new Error(`${serviceName} returned an invalid JSON response.`);
+  }
+}
+
+
 async function geocodeMarket(city) {
   if (geoCache.has(city)) return geoCache.get(city);
-  await sleep(1100); // Respect the public Nominatim one-request-per-second policy.
+
+  await sleep(1100);
+
   const url = new URL('https://nominatim.openstreetmap.org/search');
-  url.searchParams.set('q', city); url.searchParams.set('format', 'jsonv2'); url.searchParams.set('limit', '1');
-  const response = await fetch(url, { headers: osmHeaders, signal: AbortSignal.timeout(15000) });
-  if (!response.ok) throw new Error(`Free map geocoding is temporarily unavailable (${response.status}). Try again later.`);
-  const rows = await response.json();
-  if (!rows.length) throw new Error(`Could not locate "${city}". Try a city name with country.`);
-  const point = { lat: Number(rows[0].lat), lon: Number(rows[0].lon), label: rows[0].display_name || city };
-  geoCache.set(city, point); return point;
+  url.searchParams.set('q', city);
+  url.searchParams.set('format', 'jsonv2');
+  url.searchParams.set('limit', '1');
+
+  const response = await fetch(url, {
+    headers: osmHeaders,
+    signal: AbortSignal.timeout(15000)
+  });
+
+  const rows = await readJsonResponse(response, 'Nominatim');
+
+  if (!Array.isArray(rows) || !rows.length) {
+    throw new Error(`Could not locate "${city}". Try a city name with country.`);
+  }
+
+  const point = {
+    lat: Number(rows[0].lat),
+    lon: Number(rows[0].lon),
+    label: rows[0].display_name || city
+  };
+
+  if (!Number.isFinite(point.lat) || !Number.isFinite(point.lon)) {
+    throw new Error('Map service returned invalid location coordinates.');
+  }
+
+  geoCache.set(city, point);
+  return point;
 }
+
 function osmCategory(tags = {}) {
   const raw = tags.amenity || tags.healthcare || tags.office || tags.shop || tags.tourism || tags.craft || tags.building || 'business';
   return String(raw).replaceAll('_',' ').replace(/\b\w/g, c => c.toUpperCase());
@@ -207,35 +254,91 @@ function osmWebsite(tags = {}) {
   return safeText(tags.website || tags['contact:website'] || tags.url || '', 500);
 }
 function osmSource(element) { return `https://www.openstreetmap.org/${element.type}/${element.id}`; }
+
 async function fetchOsmBusinesses(city, count) {
   const cached = osmResultsCache.get(city);
-  if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) return cached.items.slice();
+
+  if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) {
+    return cached.items.slice();
+  }
+
   const point = await geocodeMarket(city);
   const radius = 12000;
+
   const query = `[out:json][timeout:25];(nwr(around:${radius},${point.lat},${point.lon})[name][~"^(amenity|healthcare|office|shop|craft|tourism)$"~"."];);out center tags ${Math.min(250, Math.max(80, count * 18))};`;
-  const endpoints = ['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+
+  const endpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter'
+  ];
+
   let lastError = 'Public map data service is busy.';
+
   for (const endpoint of endpoints) {
     try {
-      const response = await fetch(endpoint, { method: 'POST', headers: { ...osmHeaders, 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body: `data=${encodeURIComponent(query)}`, signal: AbortSignal.timeout(35000) });
-      if (!response.ok) { lastError = `OpenStreetMap data service returned ${response.status}.`; continue; }
-      const data = await response.json();
-      const items = (data.elements || []).map(el => {
-        const tags = el.tags || {}; const center = el.center || {};
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          ...osmHeaders,
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
+        },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: AbortSignal.timeout(35000)
+      });
+
+      const data = await readJsonResponse(response, 'Overpass');
+
+      if (!Array.isArray(data.elements)) {
+        throw new Error('Overpass returned unexpected data.');
+      }
+
+      const items = data.elements.map(el => {
+        const tags = el.tags || {};
         const category = osmCategory(tags);
         const website = osmWebsite(tags);
         const email = safeText(tags.email || tags['contact:email'] || '', 180);
         const phone = safeText(tags.phone || tags['contact:phone'] || '', 60);
-        const address = [tags['addr:housenumber'], tags['addr:street'], tags['addr:city'] || tags['addr:suburb']].filter(Boolean).join(' ');
+        const address = [
+          tags['addr:housenumber'],
+          tags['addr:street'],
+          tags['addr:city'] || tags['addr:suburb']
+        ].filter(Boolean).join(' ');
+
         const name = safeText(tags.name || tags['name:en'], 160);
-        return { element: el, name, category, website, email, phone, address, tags };
+
+        return {
+          element: el,
+          name,
+          category,
+          website,
+          email,
+          phone,
+          address,
+          tags
+        };
       }).filter(x => x.name && x.name.length > 1);
-      osmResultsCache.set(city, { at: Date.now(), items });
+
+      osmResultsCache.set(city, {
+        at: Date.now(),
+        items
+      });
+
       return items.slice();
-    } catch (error) { lastError = error.name === 'TimeoutError' ? 'Public map data service timed out.' : error.message; }
+
+    } catch (error) {
+      lastError = error.name === 'TimeoutError'
+        ? 'Public map data service timed out.'
+        : error.message;
+
+      console.warn(`Overpass endpoint failed (${endpoint}):`, lastError);
+    }
   }
-  throw new Error(`${lastError} Free discovery can be retried later; no paid service was used.`);
+
+  throw new Error(
+    `${lastError} Free discovery can be retried later; no paid service was used.`
+  );
 }
+
 async function discoverForMarket({ city, service, industry, count }) {
   const candidates = await fetchOsmBusinesses(city, count);
   const added = []; const seen = new Set();
