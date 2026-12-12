@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   createFollowup, createLead, createProposal, deleteLead, discover, getBootstrap,
-  getDailyPlan, getFollowups, getLeads, getProposals, health, isLoggedIn,
+  getFollowups, getLeads, getProposals, health, isLoggedIn,
   login, logout, updateFollowup, updateLead, updateProposal, getAutopilot, saveAutopilot, runAutopilotNow
 } from './lib/api';
 import type { Followup, Lead, LeadStatus, Proposal, AutopilotSettings, AutopilotRun } from './lib/api';
@@ -9,7 +9,6 @@ import './App.css';
 
 type Tab = 'overview' | 'discover' | 'leads' | 'more' | 'autopilot' | 'proposals' | 'followups';
 type Bootstrap = { company: string; city: string; services: string[]; counts: { leads: number; qualified: number; proposals: number; followupsDue: number; won: number; pipelineValue: number }; activity: { id: string; event: string; at: string; name?: string; leadId?: string }[] };
-const money = (n: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(n || 0);
 const date = (v: string) => v ? new Date(v).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 const statusLabels: Record<LeadStatus, string> = { new: 'New', qualified: 'Qualified', contacted: 'Contacted', proposal: 'Proposal', negotiation: 'Negotiation', won: 'Won', lost: 'Lost' };
 const nav: { id: Tab; icon: string; label: string }[] = [
@@ -38,7 +37,7 @@ export default function App() {
   const [apiOk, setApiOk] = useState<boolean | null>(null); const [query, setQuery] = useState(''); const [filter, setFilter] = useState('all');
   const [city, setCity] = useState('Pune, Maharashtra, India'); const [service, setService] = useState('AI Agents & Business Automation');
   const [industry, setIndustry] = useState('Clinics, hospitals, real estate, local businesses and SMEs'); const [found, setFound] = useState<Lead[]>([]);
-  const [dailyPlan, setDailyPlan] = useState(''); const [selectedLead, setSelectedLead] = useState(''); const [proposalService, setProposalService] = useState('');
+  const [selectedLead, setSelectedLead] = useState(''); const [proposalService, setProposalService] = useState('');
   const [offer, setOffer] = useState('Free 20-minute discovery call and a tailored solution outline');
   const [proposalText, setProposalText] = useState(''); const [proposalId, setProposalId] = useState('');
   const [followLead, setFollowLead] = useState(''); const [followDate, setFollowDate] = useState(''); const [followNote, setFollowNote] = useState('Send a personalized follow-up');
@@ -81,8 +80,6 @@ export default function App() {
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
-  const generatePlan = async () => { setBusy(true); setError(''); try { const r = await getDailyPlan(); setDailyPlan(r.plan); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
-  const runDailyCycle = async () => { setBusy(true); setError(''); setNotice(''); try { const r = await discover({ city, service, industry, count: 6 }); setFound(r.added); const plan = await getDailyPlan(); setDailyPlan(plan.plan); setNotice(`Daily cycle complete: ${r.added.length} new prospects saved and today's action plan generated.`); await refresh(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   const updateAutopilot = async (changes: Partial<AutopilotSettings>) => {
     if (!autopilot) return;
     setBusy(true); setError(''); setNotice('');
