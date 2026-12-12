@@ -6,6 +6,7 @@ import {
 } from './lib/api';
 import type { Followup, Lead, LeadStatus, Proposal, AutopilotSettings, AutopilotRun } from './lib/api';
 import './App.css';
+import Priority from './Priority';
 
 type Tab = 'overview' | 'discover' | 'leads' | 'more' | 'autopilot' | 'proposals' | 'followups';
 type Bootstrap = { company: string; city: string; services: string[]; counts: { leads: number; qualified: number; proposals: number; followupsDue: number; won: number; pipelineValue: number }; activity: { id: string; event: string; at: string; name?: string; leadId?: string }[] };
@@ -104,6 +105,7 @@ export default function App() {
       {tab==='overview'&&<>
         <section className="simpleWelcome"><div><div className="eyebrow">YOUR WORKSPACE</div><h2>Grow your business.<br/><em>One step at a time.</em></h2><p>Find potential customers, track conversations and follow up.</p><button className="primary" onClick={()=>setTab('discover')}>Find businesses <span>→</span></button></div></section>
         <div className="simpleStats"><div><strong>{counts?.leads??0}</strong><span>Leads</span></div><div><strong>{counts?.proposals??0}</strong><span>Proposals</span></div><div><strong>{counts?.followupsDue??0}</strong><span>Due follow-ups</span></div></div>
+        <Priority />
         <section className="panel simpleNext"><div><div className="eyebrow">NEXT STEP</div><h3>What would you like to do?</h3></div><button className="simpleAction" onClick={()=>setTab('discover')}><span className="actionIcon"><NavIcon name="search"/></span><span><b>Find new businesses</b><small>Discover potential customers</small></span><strong>→</strong></button><button className="simpleAction" onClick={()=>setTab('leads')}><span className="actionIcon"><NavIcon name="users"/></span><span><b>View my leads</b><small>Manage your sales pipeline</small></span><strong>→</strong></button><button className="simpleAction" onClick={()=>setTab('more')}><span className="actionIcon"><NavIcon name="file"/></span><span><b>More tools</b><small>Proposals, reminders and autopilot</small></span><strong>→</strong></button></section>
       </>}
       {tab==='more'&&<section className="morePage"><div className="eyebrow">WORKSPACE TOOLS</div><h2>More tools</h2><p className="muted">Open a tool only when you need it.</p><button className="simpleAction" onClick={()=>setTab('proposals')}><span className="actionIcon"><NavIcon name="file"/></span><span><b>Proposals</b><small>Create and manage proposal drafts</small></span><strong>→</strong></button><button className="simpleAction" onClick={()=>setTab('followups')}><span className="actionIcon"><NavIcon name="clock"/></span><span><b>Follow-ups</b><small>Manage reminders and next actions</small></span><strong>→</strong></button><button className="simpleAction" onClick={()=>setTab('autopilot')}><span className="actionIcon"><NavIcon name="spark"/></span><span><b>Autopilot</b><small>Configure free business discovery</small></span><strong>→</strong></button><button className="simpleAction" onClick={signOut}><span className="actionIcon">↪</span><span><b>Sign out</b><small>Leave your private workspace</small></span><strong>→</strong></button></section>}

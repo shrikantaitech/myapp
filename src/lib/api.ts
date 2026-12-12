@@ -56,3 +56,9 @@ export type AutopilotSettings = {
 export const getAutopilot = () => call<{ settings: AutopilotSettings; runs: AutopilotRun[]; running: boolean }>('/api/autopilot');
 export const saveAutopilot = (settings: Partial<AutopilotSettings>) => call<{ settings: AutopilotSettings; running: boolean }>('/api/autopilot', { method: 'PUT', body: settings });
 export const runAutopilotNow = () => call<{ run: AutopilotRun }>('/api/autopilot/run', { body: {} });
+
+export type Insights = {
+  mode: 'ml' | 'rules'; closed: number; won: number; needed: number; generatedAt: string;
+  items: { id: string; name: string; status: LeadStatus; value: number; probability: number; expectedValue: number; overdue: boolean; action: string }[];
+};
+export const getInsights = () => call<Insights>('/api/insights');

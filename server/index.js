@@ -8,6 +8,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { rankLeads } from './ml.js';
 
 const {
   JWT_SECRET, ADMIN_USER, ADMIN_HASH,
@@ -132,6 +133,8 @@ app.get('/api/bootstrap', (_req, res) => {
     pipelineValue: db.leads.filter(x => !['lost', 'won'].includes(x.status)).reduce((s, x) => s + (Number(x.estimatedValue) || 0), 0)
   }, activity: db.activity.slice(0, 8) });
 });
+
+app.get('/api/insights', (_req, res) => res.json(rankLeads(db)));
 
 app.get('/api/leads', (req, res) => {
   const q = safeText(req.query.q, 120).toLowerCase();
