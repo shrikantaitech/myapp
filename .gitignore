@@ -22,7 +22,9 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
-
+android/app/keystore.properties
+*.jks
+*.keystore
 server/.env
 server/audit.log
 server/node_modules

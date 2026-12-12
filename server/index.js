@@ -267,10 +267,13 @@ async function fetchOsmBusinesses(city, count) {
 
   const query = `[out:json][timeout:25];(nwr(around:${radius},${point.lat},${point.lon})[name][~"^(amenity|healthcare|office|shop|craft|tourism)$"~"."];);out center tags ${Math.min(250, Math.max(80, count * 18))};`;
 
-  const endpoints = [
-    'https://overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter'
-  ];
+
+const endpoints = [
+  'https://overpass.private.coffee/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://lz4.overpass-api.de/api/interpreter'
+];
+
 
   let lastError = 'Public map data service is busy.';
 
@@ -338,7 +341,7 @@ async function fetchOsmBusinesses(city, count) {
     `${lastError} Free discovery can be retried later; no paid service was used.`
   );
 }
-
+  
 async function discoverForMarket({ city, service, industry, count }) {
   const candidates = await fetchOsmBusinesses(city, count);
   const added = []; const seen = new Set();
