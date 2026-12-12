@@ -182,3 +182,9 @@
   .autopilotRunRow>strong { margin-left:22px; }
   .toggleLabel { margin-top:10px; }
 }
+
+/* ShrikantAI official transparent logo integration */
+.loginBrandLogo{width:min(250px,48%);height:auto;object-fit:contain;align-self:flex-start;margin-bottom:42px;filter:drop-shadow(0 12px 24px rgba(20,75,150,.10))}
+.loginCardLogo{width:82px;height:82px;object-fit:contain;display:block;margin:0 auto 18px}
+.brandMarkImage{width:46px;height:46px;object-fit:contain;display:block;flex:none}
+@media(max-width:760px){.loginBrandLogo{width:190px;margin-bottom:28px}.loginCardLogo{width:72px;height:72px}}
