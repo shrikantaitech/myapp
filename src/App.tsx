@@ -178,6 +178,7 @@ ShrikantAI Innovation`;
         <div className="leadTitle">
           <b>{lead.name}</b>
           <span className="fit">{lead.fitScore}% fit</span>
+          {lead.verifiedAt && <span className="fit">✓ Website verified</span>}
         </div>
 
         <small>{[lead.industry,lead.location].filter(Boolean).join(' · ') || 'Business prospect'}</small>

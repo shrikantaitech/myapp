@@ -6,7 +6,7 @@ export type LeadStatus = 'new' | 'qualified' | 'contacted' | 'proposal' | 'negot
 export type Lead = {
   id: string; name: string; website: string; industry: string; location: string; contact: string;
   email: string; phone: string; need: string; evidence: string; sourceUrl: string; fitScore: number;
-  estimatedValue: number; status: LeadStatus; notes: string; createdAt: string; updatedAt: string;
+  estimatedValue: number; status: LeadStatus; notes: string; createdAt: string; updatedAt: string; verifiedAt?: string;
 };
 export type Proposal = { id: string; leadId: string; leadName: string; service: string; content: string; status: string; createdAt: string };
 export type Followup = { id: string; leadId: string; leadName: string; note: string; dueAt: string; done: boolean; createdAt: string };
