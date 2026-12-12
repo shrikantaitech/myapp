@@ -364,46 +364,57 @@ async function findCandidates(city, industry, count) {
 }
 
 async function discoverForMarket({ city, service, industry, count }) {
-  const { items: candidates, source } = await findCandidates(city, industry, count);
   const added = []; const seen = new Set();
   const industryWords = String(industry || '').toLowerCase().split(/[,;\s]+/).filter(x => x.length > 3);
   const keyOf = n => n.toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
   const known = new Set([...db.leads.map(x => keyOf(x.name)), ...db.rejected]);
   const relevant = item => industryWords.some(w => `${item.category} ${item.name}`.toLowerCase().includes(w));
-  const queue = candidates.filter(item => {
-    const key = keyOf(item.name);
-    if (!item.website || !key || seen.has(key) || known.has(key)) return false;
-    seen.add(key); return true;
-  }).sort((a, b) => relevant(b) - relevant(a)).slice(0, 40);
-  for (let i = 0; i < queue.length && added.length < count; i += 5) {
-    const checked = await Promise.all(queue.slice(i, i + 5).map(async item => ({ item, site: await verifyBusiness(item) })));
-    for (const { item, site } of checked) {
-      if (!site) { db.rejected = [...db.rejected, keyOf(item.name)].slice(-2000); continue; }
-      if (added.length >= count || db.leads.some(x => keyOf(x.name) === keyOf(item.name))) continue;
-      const ai = await qualify(item, site, service);
-      const lead = {
-        id: id(), name: item.name, website: site.website, industry: item.category,
-        location: item.address ? `${item.address}, ${city}` : city,
-        contact: '', email: site.email, phone: site.phone,
-        need: ai ? ai.need : `Potential fit for ${service}. Need not yet assessed.`,
-        evidence: `Website live and contact published on it.${ai ? ` Site says: "${ai.quote}"` : ''}`,
-        sourceUrl: item.sourceUrl || osmSource(item.element), fitScore: ai ? ai.fitScore : 50, estimatedValue: 0, status: 'new',
-        notes: `Target industry: ${industry}. ${ai ? `AI assessment by ${ai.provider}.` : 'AI assessment unavailable.'} Buying intent is not verified.`,
-        verifiedAt: now(), createdAt: now(), updatedAt: now()
-      };
-      db.leads.unshift(lead); added.push(lead);
+  // Search more pages until the target is met. SERP_MAX_PER_RUN caps credits spent per run.
+  const rounds = Math.max(1, Number(process.env.SERP_MAX_PER_RUN) || 8);
+  let source = '', totalFound = 0;
+  for (let round = 0; round < rounds && added.length < count; round++) {
+    let batch;
+    try { batch = await findCandidates(city, industry, count); }
+    catch (error) { if (!round) throw error; break; }
+    source = batch.source; totalFound += batch.items.length;
+    const candidates = batch.items;
+    const queue = candidates.filter(item => {
+      const key = keyOf(item.name);
+      if (!item.website || !key || seen.has(key) || known.has(key)) return false;
+      seen.add(key); return true;
+    }).sort((a, b) => relevant(b) - relevant(a));
+    for (let i = 0; i < queue.length && added.length < count; i += 5) {
+      const checked = await Promise.all(queue.slice(i, i + 5).map(async item => ({ item, site: await verifyBusiness(item) })));
+      for (const { item, site } of checked) {
+        if (!site) { db.rejected = [...db.rejected, keyOf(item.name)].slice(-2000); continue; }
+        if (added.length >= count || db.leads.some(x => keyOf(x.name) === keyOf(item.name))) continue;
+        const ai = await qualify(item, site, service);
+        const lead = {
+          id: id(), name: item.name, website: site.website, industry: item.category,
+          location: item.address ? `${item.address}, ${city}` : city,
+          contact: '', email: site.email, phone: site.phone,
+          need: ai ? ai.need : `Potential fit for ${service}. Need not yet assessed.`,
+          evidence: `Website live and contact published on it.${ai ? ` Site says: "${ai.quote}"` : ''}`,
+          sourceUrl: item.sourceUrl || osmSource(item.element), fitScore: ai ? ai.fitScore : 50, estimatedValue: 0, status: 'new',
+          notes: `Target industry: ${industry}. ${ai ? `AI assessment by ${ai.provider}.` : 'AI assessment unavailable.'} Buying intent is not verified.`,
+          verifiedAt: now(), createdAt: now(), updatedAt: now()
+        };
+        db.leads.unshift(lead); added.push(lead);
+      }
     }
+    save();
+    if (source === 'OpenStreetMap') break;
   }
   log('opportunities_discovered', { count: added.length, service, city, source });
   const uri = source === 'OpenStreetMap' ? 'https://www.openstreetmap.org/copyright' : 'https://serpapi.com/google-maps-api';
-  return { added, totalFound: candidates.length, sources: [{ title: source, uri }], city, source, note: 'Verify each business before outreach.' };
+  return { added, totalFound, sources: [{ title: source, uri }], city, source, note: 'Verify each business before outreach.' };
 }
 
 app.post('/api/agents/discover', async (req, res) => {
   const city = safeText(req.body?.city || COMPANY_CITY, 120);
   const service = safeText(req.body?.service || services[0], 160);
   const industry = safeText(req.body?.industry || 'businesses with visible digital or operational needs', 160);
-  const count = Math.max(3, Math.min(10, Number(req.body?.count) || 6));
+  const count = Math.max(3, Math.min(50, Number(req.body?.count) || 50));
   try {
     const result = await discoverForMarket({ city, service, industry, count });
     res.json({ ...result, note: `Source: ${result.source}. Verify the business and need before contacting.` });
