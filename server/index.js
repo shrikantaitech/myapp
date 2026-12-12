@@ -9,6 +9,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { rankLeads } from './ml.js';
+import { verifyBusiness, qualify } from './verify.js';
+import { aiConfigured } from './llm.js';
 
 const {
   JWT_SECRET, ADMIN_USER, ADMIN_HASH,
@@ -53,7 +55,7 @@ const defaultAutopilot = () => ({
   runs: []
 });
 function servicesPlaceholder() { return process.env.COMPANY_SERVICES?.split(',')[0]?.trim() || 'AI Agents & Business Automation'; }
-const emptyDb = () => ({ leads: [], proposals: [], followups: [], activity: [], autopilot: defaultAutopilot() });
+const emptyDb = () => ({ leads: [], proposals: [], followups: [], activity: [], rejected: [], autopilot: defaultAutopilot() });
 let db = emptyDb();
 try {
   if (fs.existsSync(dbFile)) { const loaded = JSON.parse(fs.readFileSync(dbFile, 'utf8')); db = { ...emptyDb(), ...loaded, autopilot: { ...defaultAutopilot(), ...(loaded.autopilot || {}) } }; }
@@ -103,7 +105,7 @@ const log = (event, details = {}) => {
 const safeText = (v, max = 500) => typeof v === 'string' ? v.trim().slice(0, max) : '';
 const services = COMPANY_SERVICES.split(',').map(x => x.trim()).filter(Boolean);
 
-app.get('/health', (_req, res) => res.json({ ok: true, service: 'ShrikantAI Growth OS API', timestamp: now(), aiConfigured: false, freeDiscovery: true }));
+app.get('/health', (_req, res) => res.json({ ok: true, service: 'ShrikantAI Growth OS API', timestamp: now(), aiConfigured: aiConfigured(), freeDiscovery: true }));
 
 app.post('/auth/login', rateLimit({ windowMs: 15 * 60_000, limit: 8, standardHeaders: 'draft-7', legacyHeaders: false }), async (req, res) => {
   const { user, password } = req.body ?? {};
@@ -268,15 +270,11 @@ async function fetchOsmBusinesses(city, count) {
   const point = await geocodeMarket(city);
   const radius = 12000;
 
-  const query = `[out:json][timeout:25];(nwr(around:${radius},${point.lat},${point.lon})[name][~"^(amenity|healthcare|office|shop|craft|tourism)$"~"."];);out center tags ${Math.min(250, Math.max(80, count * 18))};`;
-
-
-const endpoints = [
-  'https://overpass.private.coffee/api/interpreter',
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-  'https://lz4.overpass-api.de/api/interpreter'
-];
-
+  // Exact-key lookups use Overpass tag indexes (much lighter than key regex). Category is filtered below.
+  const around = `(around:${radius},${point.lat},${point.lon})`;
+  const query = `[out:json][timeout:25];(nwr["website"]["name"]${around};nwr["contact:website"]["name"]${around};);out center tags 600;`;
+  const endpoints = (process.env.OVERPASS_URLS || 'https://overpass-api.de/api/interpreter,https://overpass.private.coffee/api/interpreter,https://maps.mail.ru/osm/tools/overpass/api/interpreter')
+    .split(',').map(x => x.trim()).filter(Boolean);
 
   let lastError = 'Public map data service is busy.';
 
@@ -298,7 +296,8 @@ const endpoints = [
         throw new Error('Overpass returned unexpected data.');
       }
 
-      const items = data.elements.map(el => {
+      const isBusiness = el => ['amenity', 'healthcare', 'office', 'shop', 'craft', 'tourism'].some(k => el.tags?.[k]);
+      const items = data.elements.filter(isBusiness).map(el => {
         const tags = el.tags || {};
         const category = osmCategory(tags);
         const website = osmWebsite(tags);
@@ -334,7 +333,7 @@ const endpoints = [
     } catch (error) {
       lastError = error.name === 'TimeoutError'
         ? 'Public map data service timed out.'
-        : error.message;
+        : `${error.message}${error.cause?.code ? ` (${error.cause.code})` : ''}`;
 
       console.warn(`Overpass endpoint failed (${endpoint}):`, lastError);
     }
@@ -349,25 +348,32 @@ async function discoverForMarket({ city, service, industry, count }) {
   const candidates = await fetchOsmBusinesses(city, count);
   const added = []; const seen = new Set();
   const industryWords = String(industry || '').toLowerCase().split(/[,;\s]+/).filter(x => x.length > 3);
-  for (const item of candidates) {
-    if (added.length >= count) break;
-    const key = item.name.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-    if (!key || seen.has(key) || db.leads.some(x => x.name.toLowerCase().replace(/[^a-z0-9]/g,'') === key)) continue;
-    seen.add(key);
-    const relevance = industryWords.some(w => `${item.category} ${item.name}`.toLowerCase().includes(w));
-    const fitScore = Math.min(65, 35 + (item.website ? 8 : 0) + (item.email ? 8 : 0) + (item.phone ? 5 : 0) + (relevance ? 9 : 0));
-    const sourceUrl = osmSource(item.element);
-    const lead = {
-      id: id(), name: item.name, website: item.website, industry: item.category,
-      location: item.address ? `${item.address}, ${city}` : city,
-      contact: '', email: item.email, phone: item.phone,
-      need: `Potential fit for ${service}. This is a category/location match only; no buying intent has been verified.`,
-      evidence: `Public OpenStreetMap listing categorized as ${item.category}${item.website ? ' with a listed website' : ''}. Verify business status, service fit and contact details independently.`,
-      sourceUrl, fitScore, estimatedValue: 0, status: 'new',
-      notes: `Free public-data lead. Target industry: ${industry}. Suggested next step: visit the official website and manually verify a relevant operational or digital need.`,
-      createdAt: now(), updatedAt: now()
-    };
-    db.leads.unshift(lead); added.push(lead);
+  const keyOf = n => n.toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+  const known = new Set([...db.leads.map(x => keyOf(x.name)), ...db.rejected]);
+  const relevant = item => industryWords.some(w => `${item.category} ${item.name}`.toLowerCase().includes(w));
+  const queue = candidates.filter(item => {
+    const key = keyOf(item.name);
+    if (!item.website || !key || seen.has(key) || known.has(key)) return false;
+    seen.add(key); return true;
+  }).sort((a, b) => relevant(b) - relevant(a)).slice(0, 40);
+  for (let i = 0; i < queue.length && added.length < count; i += 5) {
+    const checked = await Promise.all(queue.slice(i, i + 5).map(async item => ({ item, site: await verifyBusiness(item) })));
+    for (const { item, site } of checked) {
+      if (!site) { db.rejected = [...db.rejected, keyOf(item.name)].slice(-2000); continue; }
+      if (added.length >= count || db.leads.some(x => keyOf(x.name) === keyOf(item.name))) continue;
+      const ai = await qualify(item, site, service);
+      const lead = {
+        id: id(), name: item.name, website: site.website, industry: item.category,
+        location: item.address ? `${item.address}, ${city}` : city,
+        contact: '', email: site.email, phone: site.phone,
+        need: ai ? ai.need : `Potential fit for ${service}. Need not yet assessed.`,
+        evidence: `Website live and contact published on it.${ai ? ` Site says: "${ai.quote}"` : ''}`,
+        sourceUrl: osmSource(item.element), fitScore: ai ? ai.fitScore : 50, estimatedValue: 0, status: 'new',
+        notes: `Target industry: ${industry}. ${ai ? `AI assessment by ${ai.provider}.` : 'AI assessment unavailable.'} Buying intent is not verified.`,
+        verifiedAt: now(), createdAt: now(), updatedAt: now()
+      };
+      db.leads.unshift(lead); added.push(lead);
+    }
   }
   log('opportunities_discovered', { count: added.length, service, city, source: 'OpenStreetMap' });
   return { added, totalFound: candidates.length, sources: [{ title: 'OpenStreetMap public map data', uri: 'https://www.openstreetmap.org/copyright' }], city, source: 'OpenStreetMap', note: 'Public map listings only; no verified buying intent. Check each business before outreach.' };
