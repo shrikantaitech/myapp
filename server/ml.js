@@ -26,11 +26,34 @@ function nextAction(lead, overdue) {
   return { new: 'Verify need and qualify', qualified: 'Make first contact', contacted: 'Send proposal', proposal: 'Call to discuss proposal', negotiation: 'Ask for confirmation and advance' }[lead.status];
 }
 
-export function rankLeads(db, limit = 8) {
-  const closed = db.leads.filter(l => l.status === 'won' || l.status === 'lost');
+// Ranking-quality metric on unseen deals: chance a won lead scores above a lost one.
+function auc(model, rows) {
+  const pos = rows.filter(l => l.status === 'won').map(model), neg = rows.filter(l => l.status === 'lost').map(model);
+  if (!pos.length || !neg.length) return null;
+  return Math.round(pos.reduce((s, p) => s + neg.reduce((t, n) => t + (p > n ? 1 : p === n ? 0.5 : 0), 0), 0) / (pos.length * neg.length) * 100) / 100;
+}
+
+let cache = null;
+export function trainModel(db, force = false) {
+  const closed = db.leads.filter(l => l.status === 'won' || l.status === 'lost').slice(0, 500);
   const won = closed.filter(l => l.status === 'won').length;
-  const useMl = closed.length >= MIN_CLOSED && won >= MIN_PER_CLASS && closed.length - won >= MIN_PER_CLASS;
-  const model = useMl ? train(closed.slice(0, 500)) : null;
+  const signature = closed.map(l => `${l.id}${l.status}${l.estimatedValue}${l.industry}`).join('|');
+  if (!force && cache?.signature === signature) return cache;
+  const enough = closed.length >= MIN_CLOSED && won >= MIN_PER_CLASS && closed.length - won >= MIN_PER_CLASS;
+  let model = null, holdout = null;
+  if (enough) {
+    // Every 5th deal of each class is held out, so evaluation never sees training rows.
+    const seen = { won: 0, lost: 0 }, test = [], fit = [];
+    for (const l of closed) (seen[l.status]++ % 5 === 4 ? test : fit).push(l);
+    holdout = { samples: test.length, auc: auc(train(fit), test) };
+    model = train(closed);
+  }
+  cache = { signature, model, status: { mode: enough ? 'ml' : 'rules', version: 'logreg-1', trainedAt: enough ? new Date().toISOString() : null, closed: closed.length, won, needed: MIN_CLOSED, holdout } };
+  return cache;
+}
+
+export function rankLeads(db, limit = 8) {
+  const { model, status } = trainModel(db);
   const time = new Date().toISOString();
   const overdue = new Set(db.followups.filter(f => !f.done && f.dueAt <= time).map(f => f.leadId));
   const items = db.leads.filter(l => l.status in STAGE).map(l => {
@@ -40,5 +63,5 @@ export function rankLeads(db, limit = 8) {
     return { id: l.id, name: l.name, status: l.status, value, probability: Math.round(p * 100), expectedValue: Math.round(p * value), overdue: overdue.has(l.id), action: nextAction(l, overdue.has(l.id)) };
   });
   items.sort((a, b) => b.overdue - a.overdue || b.expectedValue - a.expectedValue || b.probability - a.probability);
-  return { mode: useMl ? 'ml' : 'rules', closed: closed.length, won, needed: MIN_CLOSED, items: items.slice(0, limit), generatedAt: time };
+  return { mode: status.mode, closed: status.closed, won: status.won, needed: MIN_CLOSED, items: items.slice(0, limit), generatedAt: time };
 }

@@ -9,6 +9,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { rankLeads } from './ml.js';
+import { registerGrowth } from './growth.js';
 import { verifyBusiness, qualify } from './verify.js';
 import { aiConfigured } from './llm.js';
 import { serpBusinesses } from './serp.js';
@@ -137,6 +138,7 @@ app.get('/api/bootstrap', (_req, res) => {
   }, activity: db.activity.slice(0, 8) });
 });
 
+registerGrowth(app, () => db);
 app.get('/api/insights', (_req, res) => res.json(rankLeads(db)));
 
 app.get('/api/leads', (req, res) => {
@@ -177,6 +179,7 @@ app.patch('/api/leads/:id', (req, res) => {
   if ('estimatedValue' in b) lead.estimatedValue = Math.max(0, Number(b.estimatedValue) || 0);
   if ('fitScore' in b) lead.fitScore = Math.max(0, Math.min(100, Number(b.fitScore) || 0));
   if ('status' in b && ['new','qualified','contacted','proposal','negotiation','won','lost'].includes(b.status)) lead.status = b.status;
+  if (!['won', 'lost'].includes(lead.status)) delete lead.closedAt; else lead.closedAt ||= now();
   lead.updatedAt = now(); save();
   res.json({ lead });
 });

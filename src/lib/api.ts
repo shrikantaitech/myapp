@@ -62,3 +62,6 @@ export type Insights = {
   items: { id: string; name: string; status: LeadStatus; value: number; probability: number; expectedValue: number; overdue: boolean; action: string }[];
 };
 export const getInsights = () => call<Insights>('/api/insights');
+
+export const growthGet = <T,>(path: string) => call<T>(`/api/growth/${path}`);
+export const aiAnalysis = <T,>() => call<T>('/api/growth/ai-analysis', { method: 'POST' });
