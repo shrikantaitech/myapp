@@ -128,4 +128,88 @@ export default function App() {
 
 function Metric({label,value,hint,icon}:{label:string;value:string|number;hint:string;icon:string}){return <div className="metric"><div className="metricTop"><span>{label}</span><i>{icon}</i></div><strong>{value}</strong><small>{hint}</small></div>}
 function Empty({title,text}:{title:string;text:string}){return <div className="empty"><div>◎</div><b>{title}</b><p>{text}</p></div>}
-function LeadRow({lead,onStatus,onOpen,onDelete}:{lead:Lead;onStatus:(s:LeadStatus)=>void;onOpen:()=>void;onDelete?:()=>void}){return <div className="leadRow"><div className="leadAvatar">{lead.name.slice(0,1).toUpperCase()}</div><div className="leadMain"><div className="leadTitle"><b>{lead.name}</b><span className="fit">{lead.fitScore}% fit</span></div><small>{[lead.industry,lead.location].filter(Boolean).join(' · ')||'Business prospect'}</small><p>{lead.need||lead.evidence||'No need or evidence added yet.'}</p><div className="leadLinks">{lead.website&&<a href={lead.website.startsWith('http')?lead.website:`https://${lead.website}`} target="_blank" rel="noreferrer">Website ↗</a>}{lead.sourceUrl&&<a href={lead.sourceUrl} target="_blank" rel="noreferrer">Evidence ↗</a>}{lead.email&&<a href={`mailto:${lead.email}`}>{lead.email}</a>}</div></div><div className="leadActions"><select value={lead.status} onChange={e=>onStatus(e.target.value as LeadStatus)}>{Object.entries(statusLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select><button className="textButton" onClick={onOpen}>Proposal ↗</button>{onDelete&&<button className="dangerText" onClick={onDelete}>Delete</button>}</div></div>}
+
+function LeadRow({lead,onStatus,onOpen,onDelete}:{lead:Lead;onStatus:(s:LeadStatus)=>void;onOpen:()=>void;onDelete?:()=>void}) {
+  const phone = (lead.phone || '').replace(/\D/g, '');
+  const waNumber = phone.length === 10 ? `91${phone}` : phone;
+  const subject = `A business growth idea for ${lead.name}`;
+
+  const details = [
+    lead.industry ? `Industry: ${lead.industry}` : '',
+    lead.need ? `Your potential requirement: ${lead.need}` : ''
+  ].filter(Boolean).join('\n');
+
+  const emailBody = `Hello ${lead.name} team,
+
+Greetings from ShrikantAI Innovation.
+
+We help businesses improve their digital presence and streamline operations through technology solutions.
+
+${details ? `${details}\n\n` : ''}I would love to understand your requirements and explore whether we can help your business grow.
+
+Would you be available for a brief discussion?
+
+Regards,
+ShrikantAI Innovation
+hello.shrikantai@gmail.com
+WhatsApp: +91 7066100748`;
+
+  const whatsappBody = `Hello ${lead.name} team! 
+
+Greetings from ShrikantAI Innovation.
+
+We help businesses with digital growth, software development and AI automation.
+
+${details ? `${details}\n\n` : ''}Would you be open to a brief discussion about your business requirements?
+
+Regards,
+ShrikantAI Innovation`;
+
+  const emailUrl = `mailto:${lead.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(emailBody)}`;
+  const whatsappUrl = `https://wa.me/${waNumber}?text=${encodeURIComponent(whatsappBody)}`;
+
+  return (
+    <div className="leadRow">
+      <div className="leadAvatar">{lead.name.slice(0,1).toUpperCase()}</div>
+
+      <div className="leadMain">
+        <div className="leadTitle">
+          <b>{lead.name}</b>
+          <span className="fit">{lead.fitScore}% fit</span>
+        </div>
+
+        <small>{[lead.industry,lead.location].filter(Boolean).join(' · ') || 'Business prospect'}</small>
+        <p>{lead.need || lead.evidence || 'No need or evidence added yet.'}</p>
+
+        <div className="leadLinks">
+          {lead.website && <a href={lead.website.startsWith('http') ? lead.website : `https://${lead.website}`} target="_blank" rel="noreferrer">Website ↗</a>}
+          {lead.sourceUrl && <a href={lead.sourceUrl} target="_blank" rel="noreferrer">Evidence ↗</a>}
+          {lead.email && <a href={`mailto:${lead.email}`}>{lead.email}</a>}
+          {lead.phone && <span>{lead.phone}</span>}
+        </div>
+
+        <div className="leadContactActions">
+          <a className={`contactButton emailContact ${!lead.email ? 'disabled' : ''}`}
+             href={lead.email ? emailUrl : undefined}>
+            <span>✉</span> Email
+          </a>
+
+          <a className={`contactButton whatsappContact ${!waNumber ? 'disabled' : ''}`}
+             href={waNumber ? whatsappUrl : undefined}
+             target="_blank"
+             rel="noreferrer">
+            <span>◉</span> WhatsApp
+          </a>
+        </div>
+      </div>
+
+      <div className="leadActions">
+        <select value={lead.status} onChange={e=>onStatus(e.target.value as LeadStatus)}>
+          {Object.entries(statusLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+        </select>
+        <button className="textButton" onClick={onOpen}>Proposal ↗</button>
+        {onDelete && <button className="dangerText" onClick={onDelete}>Delete</button>}
+      </div>
+    </div>
+  );
+}
