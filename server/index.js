@@ -11,6 +11,7 @@ import path from 'path';
 import { rankLeads } from './ml.js';
 import { verifyBusiness, qualify } from './verify.js';
 import { aiConfigured } from './llm.js';
+import { serpBusinesses } from './serp.js';
 
 const {
   JWT_SECRET, ADMIN_USER, ADMIN_HASH,
@@ -344,8 +345,26 @@ async function fetchOsmBusinesses(city, count) {
   );
 }
   
+// SerpApi first (if configured), OpenStreetMap as backup. Rotates industry and result page to find new businesses.
+async function findCandidates(city, industry, count) {
+  if (process.env.SERPAPI_KEY) {
+    try {
+      const terms = String(industry || '').split(/[,;]+|\band\b/).map(x => x.trim()).filter(Boolean);
+      db.serpCursor ||= {};
+      const turn = db.serpCursor[city] || 0;
+      const term = terms[turn % (terms.length || 1)] || 'businesses';
+      const start = (Math.floor(turn / (terms.length || 1)) % 5) * 20;
+      const { items, cached } = await serpBusinesses({ query: term, point: await geocodeMarket(city), start });
+      db.serpCursor[city] = turn + 1;
+      if (items.length) return { items, source: 'Google Maps (SerpApi)' };
+      console.warn(`SerpApi returned no results (cached: ${cached}).`);
+    } catch (error) { console.warn('SerpApi failed:', error.message); }
+  }
+  return { items: await fetchOsmBusinesses(city, count), source: 'OpenStreetMap' };
+}
+
 async function discoverForMarket({ city, service, industry, count }) {
-  const candidates = await fetchOsmBusinesses(city, count);
+  const { items: candidates, source } = await findCandidates(city, industry, count);
   const added = []; const seen = new Set();
   const industryWords = String(industry || '').toLowerCase().split(/[,;\s]+/).filter(x => x.length > 3);
   const keyOf = n => n.toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
@@ -368,15 +387,16 @@ async function discoverForMarket({ city, service, industry, count }) {
         contact: '', email: site.email, phone: site.phone,
         need: ai ? ai.need : `Potential fit for ${service}. Need not yet assessed.`,
         evidence: `Website live and contact published on it.${ai ? ` Site says: "${ai.quote}"` : ''}`,
-        sourceUrl: osmSource(item.element), fitScore: ai ? ai.fitScore : 50, estimatedValue: 0, status: 'new',
+        sourceUrl: item.sourceUrl || osmSource(item.element), fitScore: ai ? ai.fitScore : 50, estimatedValue: 0, status: 'new',
         notes: `Target industry: ${industry}. ${ai ? `AI assessment by ${ai.provider}.` : 'AI assessment unavailable.'} Buying intent is not verified.`,
         verifiedAt: now(), createdAt: now(), updatedAt: now()
       };
       db.leads.unshift(lead); added.push(lead);
     }
   }
-  log('opportunities_discovered', { count: added.length, service, city, source: 'OpenStreetMap' });
-  return { added, totalFound: candidates.length, sources: [{ title: 'OpenStreetMap public map data', uri: 'https://www.openstreetmap.org/copyright' }], city, source: 'OpenStreetMap', note: 'Public map listings only; no verified buying intent. Check each business before outreach.' };
+  log('opportunities_discovered', { count: added.length, service, city, source });
+  const uri = source === 'OpenStreetMap' ? 'https://www.openstreetmap.org/copyright' : 'https://serpapi.com/google-maps-api';
+  return { added, totalFound: candidates.length, sources: [{ title: source, uri }], city, source, note: 'Verify each business before outreach.' };
 }
 
 app.post('/api/agents/discover', async (req, res) => {
@@ -386,7 +406,7 @@ app.post('/api/agents/discover', async (req, res) => {
   const count = Math.max(3, Math.min(10, Number(req.body?.count) || 6));
   try {
     const result = await discoverForMarket({ city, service, industry, count });
-    res.json({ ...result, note: 'Public OpenStreetMap listings are a starting point. Verify the business, source and need before contacting.' });
+    res.json({ ...result, note: `Source: ${result.source}. Verify the business and need before contacting.` });
   } catch (error) {
     console.error('Discovery failed:', error.message);
     res.status(502).json({ error: error.message || 'Free public-data discovery failed. Retry later.' });
