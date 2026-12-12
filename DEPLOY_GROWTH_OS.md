@@ -2,16 +2,16 @@
 
 ## What this upgrade adds
 - Private founder login using the existing ADMIN_USER / ADMIN_HASH / JWT_SECRET environment variables.
-- AI opportunity research using Gemini Google Search grounding. Results are saved as *potential-fit* leads, with source links and a verification warning.
+- Free public-data opportunity discovery using OpenStreetMap Nominatim and Overpass. Results are saved as potential-fit leads with source links and verification warnings.
 - Lead CRM: search, status pipeline, notes, manual lead entry and delete.
-- AI proposal drafts based on a selected lead and service. Drafts are editable and can be approved; the app does not send them automatically.
+- Editable proposal drafts generated from a local template; no AI API is called and nothing is sent automatically.
 - Follow-up queue with due dates and completion tracking.
-- AI-generated daily founder action plan based on the saved pipeline.
+- Daily founder action plan assembled locally from the saved pipeline and follow-ups.
 - Dashboard metrics and recent activity.
 - Responsive desktop and mobile navigation.
 
 ## Important: no revenue guarantee
-This is a sales-workflow MVP, not an automatic money generator. AI research may find irrelevant or stale results. Verify every business, source, need and contact detail before outreach. Proposal prices, scope and claims must be reviewed by the founder. No messages are sent automatically.
+This is a sales-workflow MVP, not an automatic money generator. Public map listings may be incomplete, irrelevant or stale. Verify every business, source, need and contact detail before outreach. Proposal prices, scope and claims must be reviewed by the founder. No messages are sent automatically.
 
 ## 1. Local setup
 From the project root:
@@ -33,7 +33,6 @@ Set real values in `server/.env`:
 - `JWT_SECRET`: long random secret.
 - `ADMIN_USER`: your chosen admin username.
 - `ADMIN_HASH`: bcrypt hash for your password (never put a plain password here).
-- `GEMINI_API_KEY`: key from Google AI Studio.
 - `ALLOWED_ORIGINS`: exact website origin(s), comma separated.
 - `DATA_DIR`: local `./data` for local development.
 - `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`: recommended for durable free-tier database storage; keep the service-role key server-side only. Run `SUPABASE_SETUP.sql` in the Supabase SQL Editor first.
@@ -74,7 +73,7 @@ Install the resulting APK from `android/app/build/outputs/apk/debug/app-debug.ap
 2. Open Find business and select one service + geography + target industry.
 3. Run Opportunity Hunter. Review the evidence/source links for every result.
 4. Keep only good-fit leads and update their status.
-5. Generate a proposal draft for one lead, edit pricing/scope and verify every claim.
+5. Create a proposal draft for one lead, edit pricing/scope and verify every claim.
 6. Send it yourself through your own business email/phone after approval.
 7. Schedule follow-ups and update statuses after every real conversation.
 8. Use the daily action plan to prioritize the next steps.
@@ -83,4 +82,4 @@ Install the resulting APK from `android/app/build/outputs/apk/debug/app-debug.ap
 - Never upload or commit `server/.env`; this patch does not include it.
 - The current single-admin auth is suitable only for a private founder workspace, not a public multi-user SaaS.
 - Supabase mode stores the current CRM as one JSONB record for a single-founder MVP. For multiple users, concurrent writes, backups and production scale, migrate to normalized PostgreSQL tables before opening access to a team.
-- Google Search grounding availability, quotas and costs depend on the Gemini API account/model. Check current Google AI Studio terms and limits.
+- Discovery uses public OpenStreetMap endpoints without an AI API key. Public endpoints have usage policies, rate limits and may be temporarily unavailable; this app throttles requests and does not guarantee completeness.
