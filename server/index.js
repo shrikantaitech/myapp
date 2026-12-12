@@ -39,35 +39,36 @@ app.use(rateLimit({ windowMs: 60_000, limit: 90, standardHeaders: 'draft-7', leg
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const dbFile = path.join(DATA_DIR, 'growth-os.json');
-const emptyDb = () => ({ leads: [], proposals: [], followups: [], activity: [] });
+const defaultAutopilot = () => ({
+  enabled: false,
+  timezone: 'Asia/Kolkata',
+  runAt: '09:00',
+  dailyTargets: 2,
+  countPerMarket: 3,
+  markets: ['Pune, Maharashtra, India', 'Mumbai, Maharashtra, India', 'Bengaluru, Karnataka, India', 'London, United Kingdom', 'Dubai, United Arab Emirates', 'Singapore'],
+  industry: 'clinics, hospitals, real estate, professional services, manufacturers and SMEs',
+  service: servicesPlaceholder(),
+  lastRunDate: '',
+  lastRunAt: '',
+  marketCursor: 0,
+  runs: []
+});
+function servicesPlaceholder() { return process.env.COMPANY_SERVICES?.split(',')[0]?.trim() || 'AI Agents & Business Automation'; }
+const emptyDb = () => ({ leads: [], proposals: [], followups: [], activity: [], autopilot: defaultAutopilot() });
 let db = emptyDb();
 try {
-  if (fs.existsSync(dbFile)) db = { ...emptyDb(), ...JSON.parse(fs.readFileSync(dbFile, 'utf8')) };
+  if (fs.existsSync(dbFile)) { const loaded = JSON.parse(fs.readFileSync(dbFile, 'utf8')); db = { ...emptyDb(), ...loaded, autopilot: { ...defaultAutopilot(), ...(loaded.autopilot || {}) } }; }
 } catch (error) {
   console.error('Could not read local data store. Starting with an empty store.', error.message);
 }
 const supabaseEnabled = Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
-
-
-
-const supabaseHeaders = supabaseEnabled ? {
-  apikey: SUPABASE_SERVICE_ROLE_KEY,
-  Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-  'Content-Type': 'application/json'
-} : {};
-
-
+const supabaseHeaders = supabaseEnabled ? { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' } : {};
 if (supabaseEnabled) {
   try {
     const response = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/growth_os?id=eq.1&select=data`, { headers: supabaseHeaders });
-    if (!response.ok) {
-  const detail = await response.text();
-  throw new Error(
-    `Supabase read failed (${response.status}): ${detail.slice(0, 500)}`
-  );
-}
+    if (!response.ok) throw new Error(`Supabase read failed (${response.status})`);
     const rows = await response.json();
-    if (rows[0]?.data) db = { ...emptyDb(), ...rows[0].data };
+    if (rows[0]?.data) db = { ...emptyDb(), ...rows[0].data, autopilot: { ...defaultAutopilot(), ...(rows[0].data.autopilot || {}) } };
     else {
       const seed = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/growth_os`, { method: 'POST', headers: { ...supabaseHeaders, Prefer: 'return=minimal' }, body: JSON.stringify({ id: 1, data: db }) });
       if (!seed.ok) throw new Error(`Supabase initialization failed (${seed.status})`);
@@ -190,32 +191,37 @@ function parseJsonArray(text) {
   return JSON.parse(cleaned.slice(start, end + 1));
 }
 
+async function discoverForMarket({ city, service, industry, count }) {
+  const prompt = `You are the B2B opportunity research agent for ${COMPANY_NAME}, based in ${COMPANY_CITY}. Find ${count} REAL, currently existing businesses or organizations in ${city} that could plausibly need this service: ${service}. Focus industry: ${industry}. Search the public web now. Prefer official company websites, recent hiring/project announcements, official contact pages, or credible public sources. Never invent companies, emails, phone numbers, people, requirements, or URLs. If a field cannot be verified, return an empty string. Exclude generic directories unless they point to a specific business. Return ONLY a JSON array. Each item must have: name, website, industry, location, contact (only if publicly named), email (only if publicly listed), phone (only if publicly listed), need (specific observable business need; clearly label inference), evidence (short factual reason and date/context), sourceUrl (best public evidence URL), fitScore (0-100, conservative), suggestedApproach (one sentence). Do not claim a business has a need unless supported; phrase as a potential fit. Do not repeat the same business.`;
+  const response = await ai.models.generateContent({ model: MODEL, contents: prompt, config: { tools: [{ googleSearch: {} }], maxOutputTokens: 2800 } });
+  const raw = parseJsonArray(response.text);
+  const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+  const groundedSources = chunks.map(x => x.web).filter(Boolean).map(x => ({ title: x.title || '', uri: x.uri || '' }));
+  const added = [];
+  for (const item of raw.slice(0, count)) {
+    const name = safeText(item.name, 160);
+    if (!name || db.leads.some(x => x.name.toLowerCase() === name.toLowerCase())) continue;
+    const lead = {
+      id: id(), name, website: safeText(item.website, 500), industry: safeText(item.industry, 100),
+      location: safeText(item.location || city, 160), contact: safeText(item.contact, 120), email: safeText(item.email, 180),
+      phone: safeText(item.phone, 60), need: safeText(item.need, 1000), evidence: safeText(item.evidence, 1200),
+      sourceUrl: safeText(item.sourceUrl, 600), fitScore: Math.max(0, Math.min(100, Number(item.fitScore) || 40)),
+      estimatedValue: 0, status: 'new', notes: `Suggested approach: ${safeText(item.suggestedApproach, 600)}`, createdAt: now(), updatedAt: now()
+    };
+    db.leads.unshift(lead); added.push(lead);
+  }
+  log('opportunities_discovered', { count: added.length, service, city });
+  return { added, totalFound: raw.length, sources: groundedSources, city };
+}
+
 app.post('/api/agents/discover', async (req, res) => {
   const city = safeText(req.body?.city || COMPANY_CITY, 120);
   const service = safeText(req.body?.service || services[0], 160);
   const industry = safeText(req.body?.industry || 'businesses with visible digital or operational needs', 160);
   const count = Math.max(3, Math.min(10, Number(req.body?.count) || 6));
   try {
-    const prompt = `You are the B2B opportunity research agent for ${COMPANY_NAME}, based in ${COMPANY_CITY}. Find ${count} REAL, currently existing businesses or organizations in ${city} that could plausibly need this service: ${service}. Focus industry: ${industry}. Search the public web now. Prefer official company websites, recent hiring/project announcements, official contact pages, or credible public sources. Never invent companies, emails, phone numbers, people, requirements, or URLs. If a field cannot be verified, return an empty string. Exclude generic directories unless they point to a specific business. Return ONLY a JSON array. Each item must have: name, website, industry, location, contact (only if publicly named), email (only if publicly listed), phone (only if publicly listed), need (specific observable business need; clearly label inference), evidence (short factual reason and date/context), sourceUrl (best public evidence URL), fitScore (0-100, conservative), suggestedApproach (one sentence). Do not claim a business has a need unless supported; phrase as a potential fit. Do not repeat the same business.`;
-    const response = await ai.models.generateContent({ model: MODEL, contents: prompt, config: { tools: [{ googleSearch: {} }], maxOutputTokens: 3500 } });
-    const raw = parseJsonArray(response.text);
-    const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-    const groundedSources = chunks.map(x => x.web).filter(Boolean).map(x => ({ title: x.title || '', uri: x.uri || '' }));
-    const added = [];
-    for (const item of raw.slice(0, count)) {
-      const name = safeText(item.name, 160);
-      if (!name || db.leads.some(x => x.name.toLowerCase() === name.toLowerCase())) continue;
-      const lead = {
-        id: id(), name, website: safeText(item.website, 500), industry: safeText(item.industry, 100),
-        location: safeText(item.location || city, 160), contact: safeText(item.contact, 120), email: safeText(item.email, 180),
-        phone: safeText(item.phone, 60), need: safeText(item.need, 1000), evidence: safeText(item.evidence, 1200),
-        sourceUrl: safeText(item.sourceUrl, 600), fitScore: Math.max(0, Math.min(100, Number(item.fitScore) || 40)),
-        estimatedValue: 0, status: 'new', notes: `Suggested approach: ${safeText(item.suggestedApproach, 600)}`, createdAt: now(), updatedAt: now()
-      };
-      db.leads.unshift(lead); added.push(lead);
-    }
-    log('opportunities_discovered', { count: added.length, service, city });
-    res.json({ added, totalFound: raw.length, sources: groundedSources, note: 'AI research is a starting point. Verify the source and business need before contacting.' });
+    const result = await discoverForMarket({ city, service, industry, count });
+    res.json({ ...result, note: 'AI research is a starting point. Verify the source and business need before contacting.' });
   } catch (error) {
     console.error('Discovery failed:', error.message);
     res.status(502).json({ error: error.message || 'Opportunity research failed. Check Gemini API access and retry.' });
@@ -274,6 +280,94 @@ app.post('/api/agents/daily-plan', async (_req, res) => {
   } catch (error) { console.error(error.message); res.status(502).json({ error: 'Daily plan generation failed.' }); }
 });
 
+// Autonomous opportunity research: discovery only. It never contacts prospects or sends messages.
+const autopilotState = { running: false };
+const localDateKey = (date = new Date(), timezone = 'Asia/Kolkata') => new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+const localClock = (date = new Date(), timezone = 'Asia/Kolkata') => new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date);
+
+async function runAutopilot(trigger = 'manual') {
+  if (autopilotState.running) return { skipped: true, reason: 'A run is already in progress.' };
+  autopilotState.running = true;
+  const config = db.autopilot;
+  const startedAt = now();
+  const run = { id: id(), startedAt, finishedAt: '', trigger, status: 'running', markets: [], added: 0, errors: [] };
+  config.runs.unshift(run); config.runs = config.runs.slice(0, 30);
+  const today = localDateKey(new Date(), config.timezone || 'Asia/Kolkata');
+  config.lastRunDate = today; config.lastRunAt = startedAt; save();
+  try {
+    const markets = Array.isArray(config.markets) ? config.markets.filter(Boolean) : [];
+    if (!markets.length) throw new Error('Add at least one target market before running Autopilot.');
+    const count = Math.max(3, Math.min(5, Number(config.dailyTargets) || 2));
+    const startIndex = Number(config.marketCursor || 0) % markets.length;
+    const selectedMarkets = Array.from({ length: Math.min(count, markets.length) }, (_, i) => markets[(startIndex + i) % markets.length]);
+    config.marketCursor = (startIndex + selectedMarkets.length) % markets.length;
+    for (const city of selectedMarkets) {
+      try {
+        const result = await discoverForMarket({
+          city,
+          service: safeText(config.service || services[0], 160),
+          industry: safeText(config.industry || 'businesses with visible digital or operational needs', 300),
+          count: Math.max(3, Math.min(5, Number(config.countPerMarket) || 3))
+        });
+        run.markets.push({ city, found: result.totalFound, added: result.added.length, sources: result.sources.slice(0, 8) });
+        run.added += result.added.length;
+      } catch (error) {
+        run.errors.push({ city, message: safeText(error.message, 300) });
+        run.markets.push({ city, found: 0, added: 0, sources: [] });
+      }
+      save();
+    }
+    run.status = run.errors.length === selectedMarkets.length ? 'failed' : run.errors.length ? 'partial' : 'completed';
+    run.report = `${run.added} new prospects saved from ${selectedMarkets.length} rotating markets. Review evidence and prioritize high-fit prospects before outreach.`;
+    run.finishedAt = now();
+    log('autopilot_run_completed', { runId: run.id, added: run.added, markets: selectedMarkets.length, status: run.status });
+    return run;
+  } catch (error) {
+    run.status = 'failed'; run.errors.push({ message: safeText(error.message, 300) }); run.finishedAt = now(); save();
+    return run;
+  } finally {
+    autopilotState.running = false;
+  }
+}
+
+async function maybeScheduleAutopilot(trigger = 'scheduler') {
+  const config = db.autopilot;
+  if (!config?.enabled || autopilotState.running) return;
+  const timezone = config.timezone || 'Asia/Kolkata';
+  const today = localDateKey(new Date(), timezone);
+  if (config.lastRunDate === today || localClock(new Date(), timezone) < (config.runAt || '09:00')) return;
+  console.log(`Autopilot due for ${today}; starting (${trigger}).`);
+  void runAutopilot(trigger);
+}
+
+app.get('/api/autopilot', (_req, res) => {
+  const { runs = [], ...settings } = db.autopilot || defaultAutopilot();
+  res.json({ settings, runs, running: autopilotState.running });
+});
+app.put('/api/autopilot', (req, res) => {
+  const b = req.body || {};
+  const current = db.autopilot || defaultAutopilot();
+  const markets = Array.isArray(b.markets) ? [...new Set(b.markets.map(x => safeText(x, 120)).filter(Boolean))].slice(0, 20) : current.markets;
+  if (!markets.length) return res.status(400).json({ error: 'Keep at least one target market in the rotation.' });
+  const runAt = /^([01]\d|2[0-3]):[0-5]\d$/.test(b.runAt || '') ? b.runAt : current.runAt;
+  db.autopilot = {
+    ...current,
+    enabled: typeof b.enabled === 'boolean' ? b.enabled : current.enabled,
+    runAt,
+    dailyTargets: Math.max(1, Math.min(5, Number(b.dailyTargets) || current.dailyTargets || 2)),
+    countPerMarket: Math.max(3, Math.min(5, Number(b.countPerMarket) || current.countPerMarket || 3)),
+    markets,
+    industry: safeText(b.industry ?? current.industry, 300),
+    service: safeText(b.service ?? current.service ?? services[0], 160)
+  };
+  save(); res.json({ settings: db.autopilot, running: autopilotState.running });
+});
+app.post('/api/autopilot/run', async (_req, res) => {
+  if (autopilotState.running) return res.status(409).json({ error: 'Autopilot is already running.' });
+  const result = await runAutopilot('manual');
+  res.json({ run: result });
+});
+
 // Kept for backward compatibility with the original secure text utility.
 app.post('/automate', auth, async (req, res) => {
   const tasks = { summarize: 'Summarize the text in 5 concise bullet points.', extract: 'Extract key entities, dates and action items as JSON.', email: 'Draft a professional reply email to the text.', classify: 'Classify the text by topic, urgency and sentiment.' };
@@ -289,4 +383,8 @@ app.use((err, _req, res, _next) => {
   console.error(err.message);
   res.status(403).json({ error: 'Request blocked by security policy.' });
 });
-app.listen(PORT, () => console.log(`ShrikantAI Growth OS API listening on ${PORT}; data directory: ${DATA_DIR}`));
+app.listen(PORT, () => {
+  console.log(`ShrikantAI Growth OS API listening on ${PORT}; data directory: ${DATA_DIR}`);
+  void maybeScheduleAutopilot('startup');
+  setInterval(() => void maybeScheduleAutopilot('scheduler'), 60_000).unref();
+});

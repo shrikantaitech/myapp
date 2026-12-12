@@ -43,3 +43,16 @@ export const createFollowup = (leadId: string, dueAt: string, note: string) => c
 export const updateFollowup = (id: string, done: boolean) => call<{ followup: Followup }>(`/api/followups/${id}`, { method: 'PATCH', body: { done } });
 export const getDailyPlan = () => call<{ plan: string; dueFollowups: number; generatedAt: string }>('/api/agents/daily-plan', { body: {} });
 export const health = () => call<{ ok: boolean; timestamp: string; aiConfigured: boolean }>('/health', { auth: false });
+
+export type AutopilotRun = {
+  id: string; startedAt: string; finishedAt: string; trigger: string; status: string;
+  added: number; report?: string; markets: { city: string; found: number; added: number; sources: { title: string; uri: string }[] }[];
+  errors: { city?: string; message: string }[];
+};
+export type AutopilotSettings = {
+  enabled: boolean; timezone: string; runAt: string; dailyTargets: number; countPerMarket: number;
+  markets: string[]; industry: string; service: string; lastRunDate: string; lastRunAt: string; marketCursor?: number;
+};
+export const getAutopilot = () => call<{ settings: AutopilotSettings; runs: AutopilotRun[]; running: boolean }>('/api/autopilot');
+export const saveAutopilot = (settings: Partial<AutopilotSettings>) => call<{ settings: AutopilotSettings; running: boolean }>('/api/autopilot', { method: 'PUT', body: settings });
+export const runAutopilotNow = () => call<{ run: AutopilotRun }>('/api/autopilot/run', { body: {} });
