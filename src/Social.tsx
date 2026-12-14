@@ -97,8 +97,8 @@ export default function Social() {
     {error && <div className="alert error">{error}</div>}
 
     <section className="panel">
-      <div className="panelHead"><h3>Auto Viral Reel (human voice-over)</h3><span className="status">AI plans everything</span></div>
-      <p className="muted">Write only the idea. The agent reads today's trends, writes a hook-first script, records a natural voice-over and renders the Reel. You review it, then approve.</p>
+      <div className="panelHead"><h3>Auto Viral Reel (human voice-over)</h3><span className="status">No AI needed</span></div>
+      <p className="muted">Write only the idea. The agent picks a proven hook-first script for your business type, adds a voice-over and renders the Reel. You review it, then approve.</p>
       <label>Your idea<textarea rows={3} maxLength={600} value={idea} onChange={e => setIdea(e.target.value)} placeholder="उदा. Dental clinics चे missed calls आणि WhatsApp AI automation" /></label>
       <label>Voice language<select value={lang} onChange={e => setLang(e.target.value as 'mr' | 'hi' | 'en')}><option value="mr">मराठी (Marathi)</option><option value="hi">हिंदी (Hindi)</option><option value="en">English (Indian)</option></select></label>
       <div className="inlineActions"><button className="primary" disabled={busy || idea.trim().length < 5} onClick={makeAutoReel}>{busy && autoStep ? autoStep : 'Create viral Reel'}</button></div>

@@ -28,7 +28,8 @@ const clock = sec => `0:${String(Math.floor(sec / 60)).padStart(2, '0')}:${(sec 
 
 // Marathi voiceover from Gemini TTS. Returns null when no key is set (silent reel).
 export async function speak(script, style = 'Say in natural, warm, conversational Pune Marathi, like a local person talking to a shop owner, not like an announcer:') {
-  if (!process.env.GEMINI_API_KEY) return null;
+  // Gemini voice is opt-in only (VOICE_PROVIDER=gemini): its free quota runs out and it is an AI service.
+  if (process.env.VOICE_PROVIDER !== 'gemini' || !process.env.GEMINI_API_KEY) return null;
   const model = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, signal: AbortSignal.timeout(90000),

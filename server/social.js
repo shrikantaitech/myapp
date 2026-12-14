@@ -2,6 +2,7 @@
 import { askJson } from './llm.js';
 import { trendingHeadlines, renderReel } from './reel.js';
 import { planReel, voiceScenes } from './autoreel.js';
+import { planTemplate } from './templates.js';
 
 const DAY = 86400000, IST = 19800000;
 // Instagram-user tokens start with "IG" and need graph.instagram.com; others use graph.facebook.com.
@@ -199,14 +200,17 @@ export function registerSocial(app, { getDb, save, log, id }) {
     const jobId = id(), job = { status: 'working', step: 'Reading today\'s trends and writing the script…', at: Date.now() };
     autoJobs.set(jobId, job);
     (async () => {
-      const plan = await planReel(idea, language);
+      // Default is AI-free: hand-written viral template. Set REEL_MODE=ai to use the LLM planner instead.
+      const plan = process.env.REEL_MODE === 'ai' ? await planReel(idea, language) : planTemplate(idea, language);
       const voices = await voiceScenes(plan.scenes, language, step => { job.step = step; });
+      // REEL_VOICE=off makes a music + captions reel with no voice at all.
+      const noVoice = process.env.REEL_VOICE === 'off';
       job.step = 'Recording voice and rendering the video…';
       const generated = await callVideoEngine('/api/video/voiced', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lang: language, scenes: plan.scenes.map((s, i) => ({ text: s.screen, voice_text: s.voice, audio_b64: voices[i] || '' })) })
+        body: JSON.stringify({ lang: language, scenes: plan.scenes.map((s, i) => ({ text: s.screen, voice_text: noVoice ? '' : s.voice, audio_b64: voices[i] || '' })) })
       });
-      const missing = (generated.total_scenes ?? plan.scenes.length) - (generated.voice_scenes ?? 0);
+      const missing = noVoice ? 0 : (generated.total_scenes ?? plan.scenes.length) - (generated.voice_scenes ?? 0);
       const hook = plan.scenes[0].screen, postId = id();
       const tagLine = [...plan.hashtags.map(h => `#${h}`), tags('Pune')].join(' ');
       const post = {
@@ -248,7 +252,8 @@ export function registerSocial(app, { getDb, save, log, id }) {
   app.get('/media/:id.mp4', async (req, res) => {
     const post = posts().find(p => p.id === req.params.id && p.slides);
     if (!post) return res.sendStatus(404);
-    res.sendFile(await renderReel(post.id, post.slides, post.voice));
+    try { res.sendFile(await renderReel(post.id, post.slides, post.voice)); }
+    catch (e) { console.warn(`Render failed: ${e.message}`); res.status(503).set('Retry-After', '30').json({ error: 'Video is still being prepared. Try again in a minute.' }); }
   });
 
   let trending = false;
@@ -271,6 +276,8 @@ export function registerSocial(app, { getDb, save, log, id }) {
           scheduledAt: new Date(Date.now() + (i + 1) * DAY).toISOString() });
       }
       save(); res.status(201).json({ ok: true });
+      // Render now, one after another, so the preview never waits on a cold ffmpeg run (that wait is what caused HTTP 502).
+      (async () => { for (const p of posts().filter(p => p.slides && p.status === 'draft').slice(-reels.length)) await renderReel(p.id, p.slides, p.voice).catch(e => console.warn(`Prerender failed: ${e.message}`)); })();
     } finally { trending = false; }
   });
 
