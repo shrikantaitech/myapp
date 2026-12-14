@@ -1,183 +1,816 @@
+"""ShrikantAI Video Engine v2: viral-style vertical Reels, rendered locally.
+
+No paid API. Pillow draws every frame, numpy synthesizes an original beat, ffmpeg encodes.
+
+What makes the output feel like a real Reel rather than a slideshow:
+  * Hook-first pacing: scene cuts land exactly on the kick drum of the soundtrack.
+  * Kinetic captions: words pop in one by one with an overshoot, key words in an accent colour.
+  * Living background: drifting colour blobs, bokeh sparkles, beat-synced pulse and zoom punch.
+  * Cut effects: flash, shock-wave ring, whoosh sound; a story-style progress bar on top.
+  * A branded call-to-action end card with a pulsing button and an impact hit.
+"""
+import math
 import os
 import re
 import shutil
 import subprocess
 import textwrap
+import threading
+import time
 import uuid
+import wave
+from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 APP_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = Path(os.getenv("VIDEO_OUTPUT_DIR", str(APP_DIR / "output"))).resolve()
 WORK_DIR = Path(os.getenv("VIDEO_WORK_DIR", str(APP_DIR / "work"))).resolve()
-WIDTH, HEIGHT = 720, 1280
+WIDTH = int(os.getenv("VIDEO_WIDTH", "720"))
+HEIGHT = WIDTH * 16 // 9
+W, H = WIDTH, HEIGHT
 FPS = 30
 FFMPEG = os.getenv("FFMPEG_BINARY", "ffmpeg")
+PRESET = os.getenv("VIDEO_PRESET", "veryfast")
+RENDER_TIMEOUT = int(os.getenv("VIDEO_TIMEOUT", "240"))
+BRAND = os.getenv("VIDEO_BRAND", "ShrikantAI")
+TAGLINE = os.getenv("VIDEO_TAGLINE", "Every Promise. Every Task. Every Proof.")
+DEFAULT_CTA = os.getenv("VIDEO_CTA", "Follow for more")
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+BPM = 110
+BEAT = 60.0 / BPM
+SR = 44100
+KEEP_DAYS = int(os.getenv("VIDEO_KEEP_DAYS", "7"))
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="ShrikantAI Video Engine", version="1.1.0")
+# One render at a time by default: it is CPU heavy and the host is usually small.
+RENDER_SLOTS = threading.BoundedSemaphore(int(os.getenv("VIDEO_MAX_JOBS", "1")))
 
-
-@app.api_route("/", methods=["GET", "HEAD"])
-def root():
-    return {
-        "ok": True,
-        "service": "ShrikantAI Video Engine",
-        "status": "running",
-        "version": "1.1.0"
-    }
+app = FastAPI(title="ShrikantAI Video Engine", version="2.0.0")
 
 
 class TextVideoRequest(BaseModel):
     prompt: str = Field(min_length=5, max_length=1200)
     script: str = Field(default="", max_length=3000)
+    cta: str = Field(default="", max_length=60)
 
 
-def font_path(prefer_devanagari: bool = True):
-    """Return the best available font path."""
-    candidates = []
+# --------------------------------------------------------------------------- fonts
 
-    # Highest priority
-    if os.getenv("VIDEO_FONT"):
-        candidates.append(os.getenv("VIDEO_FONT"))
-
-    if prefer_devanagari:
-        candidates.extend([
-            "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        ])
-    else:
-        candidates.extend([
-            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        ])
-
-    # Fallbacks
-    candidates.extend([
+def _font_candidates():
+    env = os.getenv("VIDEO_FONT")
+    return [
+        env,
+        str(APP_DIR.parent / "fonts" / "Poppins-Bold.ttf"),  # bundled: Latin + Devanagari
+        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ])
+    ]
 
-    for path in candidates:
+
+@lru_cache(maxsize=1)
+def font_path():
+    for path in _font_candidates():
         if path and Path(path).is_file():
-            print(f"[Font] Using: {path}")
             return path
-
-    print("[Font] WARNING: No good font found → falling back to default")
     return None
 
 
-def load_font(size: int):
-    path = font_path(prefer_devanagari=True)
-    try:
-        if path:
+@lru_cache(maxsize=64)
+def get_font(size: int):
+    path = font_path()
+    if path:
+        try:
             return ImageFont.truetype(path, size=size)
-    except Exception as e:
-        print(f"[Font Warning] Failed to load {path}: {e}")
+        except Exception as exc:  # pragma: no cover
+            print(f"[Font] failed to load {path}: {exc}")
     return ImageFont.load_default()
 
 
-def render_scene(text_value: str, index: int, total: int, output: Path):
-    # Dark blue gradient background
-    image = Image.new("RGB", (WIDTH, HEIGHT), (8, 17, 43))
-    pixels = image.load()
-    for y in range(HEIGHT):
-        t = y / HEIGHT
-        color = (
-            int(8 + 13 * t),
-            int(17 + 30 * t),
-            int(43 + 50 * t)
-        )
-        for x in range(WIDTH):
-            pixels[x, y] = color
+# --------------------------------------------------------------------------- helpers
 
-    draw = ImageDraw.Draw(image)
-    accent = (68, 190, 170)
-
-    # Top accent bar
-    draw.rounded_rectangle((48, 90, WIDTH - 48, 98), radius=4, fill=accent)
-
-    # Header
-    draw.text((56, 135), "SHRIKANTAI VIDEO STUDIO", font=load_font(24), fill=(170, 210, 220))
-    draw.text((56, 205), f"SCENE {index + 1:02d} / {total:02d}", font=load_font(20), fill=(115, 165, 190))
-
-    # Main text - better wrapping for Hindi
-    wrapped = []
-    for paragraph in text_value.splitlines() or [text_value]:
-        wrapped.extend(textwrap.wrap(paragraph, width=18) or [""])
-
-    font = load_font(52)
-    line_height = 78
-    block_height = max(1, len(wrapped)) * line_height
-    y = max(340, (HEIGHT - block_height) // 2)
-
-    for line in wrapped[:8]:
-        # Soft shadow
-        draw.text((58, y + 2), line, font=font, fill=(0, 0, 0))
-        draw.text((56, y), line, font=font, fill=(255, 255, 255))
-        y += line_height
-
-    # Bottom info box
-    draw.rounded_rectangle(
-        (48, HEIGHT - 175, WIDTH - 48, HEIGHT - 90),
-        radius=18,
-        outline=(80, 130, 160),
-        width=2
-    )
-    draw.text(
-        (72, HEIGHT - 148),
-        "Every Promise. Every Task. Every Proof.",
-        font=load_font(18),
-        fill=(190, 215, 225)
-    )
-
-    image.save(output, quality=92)
+def clamp(x, lo=0.0, hi=1.0):
+    return lo if x < lo else hi if x > hi else x
 
 
-def run_ffmpeg(args, timeout=240):
-    if not shutil.which(FFMPEG):
-        raise HTTPException(status_code=503, detail="FFmpeg is not installed on the video engine host.")
+def ease_out_back(p):
+    p = clamp(p)
+    c1 = 1.70158
+    c3 = c1 + 1
+    return 1 + c3 * (p - 1) ** 3 + c1 * (p - 1) ** 2
+
+
+def ease_out_cubic(p):
+    p = clamp(p)
+    return 1 - (1 - p) ** 3
+
+
+def ease_in_out(p):
+    p = clamp(p)
+    return p * p * (3 - 2 * p)
+
+
+def lerp(a, b, t):
+    return a + (b - a) * t
+
+
+PALETTES = [
+    {"top": (30, 8, 74), "bot": (96, 26, 132), "blobs": [(236, 72, 153), (99, 102, 241), (251, 146, 60)], "accent": (255, 221, 51)},
+    {"top": (5, 20, 56), "bot": (8, 78, 128), "blobs": [(34, 211, 238), (59, 130, 246), (168, 85, 247)], "accent": (255, 221, 51)},
+    {"top": (52, 8, 20), "bot": (128, 22, 40), "blobs": [(249, 115, 22), (244, 63, 94), (250, 204, 21)], "accent": (92, 244, 255)},
+    {"top": (4, 34, 30), "bot": (8, 86, 70), "blobs": [(52, 211, 153), (45, 212, 191), (132, 204, 22)], "accent": (255, 232, 92)},
+]
+
+
+# --------------------------------------------------------------------------- background
+
+LW, LH = max(W // 8, 8), max(H // 8, 8)
+_yy, _xx = np.mgrid[0:LH, 0:LW].astype(np.float32)
+XX = (_xx / (LW - 1)) * (W / H)  # aspect-correct so blobs stay round
+YY = _yy / (LH - 1)
+_vx, _vy = (_xx / (LW - 1) - 0.5), (_yy / (LH - 1) - 0.5)
+VIGNETTE = np.clip(1.08 - 1.05 * (_vx ** 2 + _vy ** 2) * 1.6, 0.38, 1.0).astype(np.float32)[..., None]
+
+
+def make_gradient(pal):
+    t = YY[..., None]
+    top = np.array(pal["top"], np.float32)
+    bot = np.array(pal["bot"], np.float32)
+    return top * (1 - t) + bot * t
+
+
+class Background:
+    """Soft animated colour field. Drawn at 1/8 size, then smoothly upscaled."""
+
+    def __init__(self, pal, seed):
+        self.pal = pal
+        self.grad = make_gradient(pal)
+        rng = np.random.default_rng(seed)
+        self.blobs = []
+        for k, col in enumerate(pal["blobs"]):
+            self.blobs.append({
+                "col": np.array(col, np.float32),
+                "ax": rng.uniform(0.15, 0.32), "ay": rng.uniform(0.18, 0.34),
+                "wx": rng.uniform(0.5, 1.1), "wy": rng.uniform(0.4, 0.9),
+                "px": rng.uniform(0, 6.28), "py": rng.uniform(0, 6.28),
+                "cx": rng.uniform(0.2, 0.8) * (W / H), "cy": rng.uniform(0.25, 0.75),
+                "sig": rng.uniform(0.20, 0.30), "gain": 0.62,
+            })
+        self.sparks = []
+        for _ in range(9):
+            self.sparks.append({
+                "x": rng.uniform(0.05, 0.95) * (W / H), "y0": rng.uniform(0, 1.2),
+                "speed": rng.uniform(0.03, 0.09), "sig": rng.uniform(0.012, 0.03),
+                "gain": rng.uniform(0.35, 0.8), "wob": rng.uniform(0.01, 0.04), "ph": rng.uniform(0, 6.28),
+            })
+
+    def render(self, t, pulse):
+        img = self.grad.copy()
+        for b in self.blobs:
+            bx = b["cx"] + b["ax"] * math.sin(b["wx"] * t + b["px"]) * (W / H)
+            by = b["cy"] + b["ay"] * math.cos(b["wy"] * t + b["py"])
+            g = np.exp(-(((XX - bx) ** 2) + (YY - by) ** 2) / (2 * b["sig"] ** 2))
+            img += g[..., None] * b["col"] * b["gain"]
+        for s in self.sparks:
+            sx = s["x"] + s["wob"] * math.sin(t * 1.3 + s["ph"]) * (W / H)
+            sy = 1.15 - ((s["y0"] + s["speed"] * t) % 1.3)
+            g = np.exp(-(((XX - sx) ** 2) + (YY - sy) ** 2) / (2 * s["sig"] ** 2))
+            img += g[..., None] * 255 * s["gain"] * 0.55
+        img *= (1.0 + 0.20 * pulse) * VIGNETTE
+        return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8), "RGB")
+
+
+def upscale_bg(lowres, zoom, cx=0.5, cy=0.5):
+    bw, bh = LW / zoom, LH / zoom
+    x0 = clamp(cx * LW - bw / 2, 0, LW - bw)
+    y0 = clamp(cy * LH - bh / 2, 0, LH - bh)
+    return lowres.resize((W, H), Image.BICUBIC, box=(x0, y0, x0 + bw, y0 + bh))
+
+
+# --------------------------------------------------------------------------- text sprites
+
+def text_sprite(text, size, fill=(255, 255, 255), stroke=(14, 10, 40), shadow=True, stroke_div=11):
+    font = get_font(size)
+    sw = max(2, size // stroke_div)
+    asc, desc = font.getmetrics()
+    advance = int(math.ceil(font.getlength(text)))
+    pad = sw * 2 + 8 + (size // 7 if shadow else 0)
+    w, h = advance + pad * 2, asc + desc + pad * 2
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    if shadow:
+        sh = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        ImageDraw.Draw(sh).text((pad, pad + asc + size // 14), text, font=font, fill=(0, 0, 0, 170),
+                                anchor="ls", stroke_width=sw, stroke_fill=(0, 0, 0, 170))
+        layer.alpha_composite(sh.filter(ImageFilter.GaussianBlur(max(2, size // 16))))
+    ImageDraw.Draw(layer).text((pad, pad + asc), text, font=font, fill=tuple(fill) + (255,),
+                               anchor="ls", stroke_width=sw, stroke_fill=tuple(stroke) + (255,))
+    return layer, advance, pad
+
+
+def fade_sprite(sp, alpha):
+    if alpha >= 0.995:
+        return sp
+    out = sp.copy()
+    out.putalpha(sp.getchannel("A").point(lambda v: int(v * alpha)))
+    return out
+
+
+def draw_sprite(frame, sp, cx, cy, scale=1.0, alpha=1.0, dy=0.0):
+    if alpha <= 0.01 or scale <= 0.02:
+        return
+    if scale != 1.0:
+        sp = sp.resize((max(1, int(sp.width * scale)), max(1, int(sp.height * scale))), Image.BICUBIC)
+    sp = fade_sprite(sp, alpha)
+    frame.paste(sp, (int(cx - sp.width / 2), int(cy - sp.height / 2 + dy)), sp)
+
+
+class Word:
+    __slots__ = ("sprite", "cx", "cy", "t0")
+
+    def __init__(self, sprite, cx, cy, t0):
+        self.sprite, self.cx, self.cy, self.t0 = sprite, cx, cy, t0
+
+
+class Item:
+    """A custom animated element (used by the end card)."""
+    __slots__ = ("sprite", "cx", "cy", "t0", "pulse")
+
+    def __init__(self, sprite, cx, cy, t0, pulse=0.0):
+        self.sprite, self.cx, self.cy, self.t0, self.pulse = sprite, cx, cy, t0, pulse
+
+
+class Scene:
+    def __init__(self, kind, start, dur, pal, index):
+        self.kind, self.start, self.dur, self.pal, self.index = kind, start, dur, pal, index
+        self.words = []
+        self.bg = Background(pal, seed=100 + index * 13)
+        self.drift = (0.5 + 0.06 * math.sin(index * 2.1), 0.5 + 0.05 * math.cos(index * 1.7))
+
+    @property
+    def end(self):
+        return self.start + self.dur
+
+
+def pick_highlights(words):
+    n = len(words)
+    idx = [i for i, w in enumerate(words) if re.search(r"[\d%₹$]", w)]
+    if not idx and n >= 3:
+        idx = [max(range(n), key=lambda i: len(re.sub(r"\W", "", words[i])))]
+    return set(idx[:2])
+
+
+def layout_text_scene(scene, text, first):
+    words = [w.upper() if w.isascii() else w for w in text.split()]
+    if not words:
+        words = ["..."]
+    n = len(words)
+    maxw = int(W * 0.86)
+    hi = pick_highlights(words)
+    start_size = int((112 if n <= 3 else 98 if n <= 6 else 84) * (W / 720) * (1.08 if first else 1.0))
+    size = start_size
+    while True:
+        space = int(size * 0.30)
+        widths = [int(math.ceil(get_font(size).getlength(w))) for w in words]
+        lines, cur, cur_w = [], [], 0
+        for i, wd in enumerate(widths):
+            add = wd + (space if cur else 0)
+            if cur and cur_w + add > maxw:
+                lines.append(cur)
+                cur, cur_w = [i], wd
+            else:
+                cur.append(i)
+                cur_w += add
+        if cur:
+            lines.append(cur)
+        line_h = int(size * 1.30)
+        fits = max(widths) <= maxw and len(lines) * line_h <= H * 0.46
+        if fits or size <= 34 * (W / 720):
+            break
+        size -= 4
+
+    block_h = len(lines) * line_h
+    top = H * 0.47 - block_h / 2
+    gap = clamp((scene.dur * 0.55 - 0.1) / max(n, 1), 0.07, 0.28)
+    for li, line in enumerate(lines):
+        total = sum(widths[i] for i in line) + space * (len(line) - 1)
+        x = (W - total) / 2
+        cy = top + li * line_h + line_h / 2
+        for i in line:
+            accent = scene.pal["accent"]
+            sp, adv, pad = text_sprite(words[i], size, fill=accent if i in hi else (255, 255, 255))
+            scene.words.append(Word(sp, x + adv / 2, cy, 0.10 + i * gap))
+            x += widths[i] + space
+
+
+# --------------------------------------------------------------------------- timeline
+
+def split_lines(prompt, script):
+    lines = [l.strip() for l in script.splitlines() if l.strip()]
+    if not lines:
+        parts = [p.strip() for p in re.split(r"(?<=[.!?।])\s+|\n+", prompt) if p.strip()]
+        lines = parts or [prompt.strip()]
+    out = []
+    for line in lines:
+        words = line.split()
+        for i in range(0, len(words), 7):  # no scene longer than 7 words: fast, readable
+            out.append(" ".join(words[i:i + 7]))
+    return out[:10]
+
+
+def beats_for(n_words):
+    return int(min(max(3, round((1.0 + 0.30 * n_words) / BEAT)), 10))
+
+
+def build_timeline(lines, cta):
+    scenes, t = [], 0.0
+    for i, line in enumerate(lines):
+        dur = beats_for(len(line.split())) * BEAT
+        sc = Scene("text", t, dur, PALETTES[i % len(PALETTES)], i)
+        layout_text_scene(sc, line, first=(i == 0))
+        scenes.append(sc)
+        t += dur
+    end = Scene("cta", t, 5 * BEAT, PALETTES[1], len(lines))
+    layout_cta_scene(end, cta)
+    scenes.append(end)
+    return scenes, t + end.dur
+
+
+def layout_cta_scene(scene, cta):
+    accent = scene.pal["accent"]
+    # Badge: gradient disc with the brand initial.
+    d = int(W * 0.30)
+    badge = Image.new("RGBA", (d + 60, d + 60), (0, 0, 0, 0))
+    glow = Image.new("RGBA", badge.size, (0, 0, 0, 0))
+    ImageDraw.Draw(glow).ellipse((20, 20, d + 40, d + 40), fill=accent + (150,))
+    badge.alpha_composite(glow.filter(ImageFilter.GaussianBlur(18)))
+    grad = Image.new("RGB", (d, d))
+    gd = ImageDraw.Draw(grad)
+    for y in range(d):
+        k = y / d
+        gd.line((0, y, d, y), fill=(int(lerp(255, 236, k)), int(lerp(221, 72, k)), int(lerp(51, 153, k))))
+    mask = Image.new("L", (d, d), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, d - 1, d - 1), fill=255)
+    badge.paste(grad, (30, 30), mask)
+    initial = (BRAND[:1] or "S").upper()
+    f = get_font(int(d * 0.62))
+    ImageDraw.Draw(badge).text((badge.width / 2, badge.height / 2 + d * 0.02), initial, font=f,
+                               fill=(20, 12, 50, 255), anchor="mm")
+    scene.words.append(Item(badge, W / 2, H * 0.31, 0.05, pulse=0.04))
+
+    name, _, _ = text_sprite(BRAND.upper(), int(W * 0.115), fill=(255, 255, 255))
+    scene.words.append(Item(name, W / 2, H * 0.47, 0.25))
+
+    tag_size = int(W * 0.040)
+    lines = textwrap.wrap(TAGLINE, 30) or [TAGLINE]
+    for i, ln in enumerate(lines[:2]):
+        tg, _, _ = text_sprite(ln, tag_size, fill=(225, 232, 248), stroke_div=18)
+        scene.words.append(Item(tg, W / 2, H * 0.535 + i * tag_size * 1.5, 0.45 + i * 0.08))
+
+    label = (cta or DEFAULT_CTA).strip()[:40]
+    cf = get_font(int(W * 0.056))
+    tw = int(cf.getlength(label))
+    pw, ph = tw + int(W * 0.12), int(W * 0.15)
+    pill = Image.new("RGBA", (pw + 80, ph + 80), (0, 0, 0, 0))
+    pg = Image.new("RGBA", pill.size, (0, 0, 0, 0))
+    ImageDraw.Draw(pg).rounded_rectangle((40, 40, 40 + pw, 40 + ph), radius=ph // 2, fill=accent + (170,))
+    pill.alpha_composite(pg.filter(ImageFilter.GaussianBlur(16)))
+    ImageDraw.Draw(pill).rounded_rectangle((40, 40, 40 + pw, 40 + ph), radius=ph // 2, fill=accent + (255,))
+    ImageDraw.Draw(pill).text((pill.width / 2, pill.height / 2 + 1), label, font=cf, fill=(22, 14, 52, 255), anchor="mm")
+    scene.words.append(Item(pill, W / 2, H * 0.67, 0.75, pulse=0.05))
+
+
+# --------------------------------------------------------------------------- overlays
+
+def make_brand_pill():
+    f = get_font(int(W * 0.036))
+    label = BRAND
+    tw = int(f.getlength(label))
+    dot = int(W * 0.03)
+    pw, ph = tw + dot + int(W * 0.09), int(W * 0.082)
+    img = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, pw - 1, ph - 1), radius=ph // 2, fill=(0, 0, 0, 110))
+    d.ellipse((ph // 2 - dot // 2, ph // 2 - dot // 2, ph // 2 + dot // 2, ph // 2 + dot // 2), fill=(255, 221, 51, 255))
+    d.text((ph // 2 + dot, ph // 2 + 1), label, font=f, fill=(255, 255, 255, 235), anchor="lm")
+    return img
+
+
+def make_progress_track():
+    h = max(6, W // 100)
+    img = Image.new("RGBA", (W, h), (0, 0, 0, 0))
+    return img, h
+
+
+def draw_progress(frame, t, total, scenes):
+    margin, gap = int(W * 0.05), 6
+    y = int(H * 0.045)
+    h = max(6, W // 100)
+    avail = W - 2 * margin - gap * (len(scenes) - 1)
+    x = margin
+    over = Image.new("RGBA", frame.size, (0, 0, 0, 0))
+    od = ImageDraw.Draw(over)
+    fills = []
+    for sc in scenes:
+        w = avail * sc.dur / total
+        od.rounded_rectangle((x, y, x + w, y + h), radius=h // 2, fill=(255, 255, 255, 70))
+        frac = clamp((t - sc.start) / sc.dur)
+        if frac > 0:
+            fills.append((x, x + max(h, w * frac)))
+        x += w + gap
+    for x0, x1 in fills:
+        od.rounded_rectangle((x0, y, x1, y + h), radius=h // 2, fill=(255, 255, 255, 235))
+    frame.paste(over, (0, 0), over)
+
+
+def draw_ring(frame, ts):
+    if ts > 0.38:
+        return
+    k = ts / 0.38
+    r = ease_out_cubic(k) * W * 0.95
+    a = int((1 - k) * 150)
+    layer = Image.new("RGBA", frame.size, (0, 0, 0, 0))
+    ImageDraw.Draw(layer).ellipse((W / 2 - r, H * 0.47 - r, W / 2 + r, H * 0.47 + r),
+                                  outline=(255, 255, 255, a), width=max(3, int(8 * (1 - k)) + 2))
+    frame.paste(layer, (0, 0), layer)
+
+
+WHITE = Image.new("RGB", (W, H), (255, 255, 255))
+
+
+# --------------------------------------------------------------------------- audio
+
+def synth_audio(total, cuts, ticks, impact_at=None, path=None):
+    """An original, copyright-free beat: kick, clap, hats, ducked bass, plucked arp, whooshes."""
+    n = int(total * SR)
+    out = np.zeros(n, np.float32)
+    rng = np.random.default_rng(11)
+
+    def add(bus, sig, at, gain=1.0):
+        i = int(at * SR)
+        if i >= n or i + len(sig) <= 0:
+            return
+        j = min(n, i + len(sig))
+        bus[i:j] += sig[: j - i] * gain
+
+    kt = np.arange(int(0.42 * SR)) / SR
+    kick = np.sin(2 * np.pi * np.cumsum(46 + 140 * np.exp(-kt * 26)) / SR) * np.exp(-kt * 7.0)
+    kick[:160] += rng.standard_normal(160) * 0.25 * np.linspace(1, 0, 160)
+    ht = np.arange(int(0.09 * SR)) / SR
+    hat = np.diff(rng.standard_normal(len(ht)), prepend=0) * np.exp(-ht * 65)
+    ct = np.arange(int(0.20 * SR)) / SR
+    clap = (np.diff(rng.standard_normal(len(ct)), prepend=0) * np.exp(-ct * 24)
+            + 0.5 * np.sin(2 * np.pi * 190 * ct) * np.exp(-ct * 32))
+
+    n_beats = int(total / BEAT) + 2
+    drums = np.zeros(n, np.float32)
+    for b in range(n_beats):
+        tb = b * BEAT
+        add(drums, kick, tb, 0.95)
+        add(drums, hat, tb + BEAT / 2, 0.20)
+        if b % 2 == 1:
+            add(drums, clap, tb, 0.34)
+        if b % 4 == 3:
+            add(drums, hat, tb + BEAT * 0.75, 0.10)
+
+    # Bass on every eighth note, ducked by the kick so the beat punches through.
+    roots = [55.0, 43.65, 65.41, 49.0]
+    bass = np.zeros(n, np.float32)
+    nt = np.arange(int(BEAT / 2 * 0.95 * SR)) / SR
+    for e in range(n_beats * 2):
+        f0 = roots[(e // 8) % 4] * (2 if e % 8 in (3, 7) else 1)
+        tone = (np.sin(2 * np.pi * f0 * nt) + 0.35 * np.sin(4 * np.pi * f0 * nt)) * np.minimum(1, nt * 300) * np.exp(-nt * 3.5)
+        add(bass, tone, e * BEAT / 2, 0.30)
+    tt = np.arange(n) / SR
+    bass *= (1 - 0.90 * np.exp(-(tt % BEAT) * 9)).astype(np.float32)
+
+    # Plucked arpeggio with a dotted echo.
+    chords = [(220.0, 261.63, 329.63), (174.61, 220.0, 261.63), (261.63, 329.63, 392.0), (196.0, 246.94, 293.66)]
+    pat = [0, 1, 2, 3, 2, 1, 0, 1]
+    pt = np.arange(int(0.38 * SR)) / SR
+    arp = np.zeros(n, np.float32)
+    for e in range(n_beats * 2):
+        ch = chords[(e // 8) % 4]
+        k = pat[e % 8]
+        f = ch[k % 3] * (2 if k >= 3 else 1)
+        pluck = (np.sin(2 * np.pi * f * pt) + 0.5 * np.sin(4 * np.pi * f * pt)) * np.exp(-pt * 9) * np.minimum(1, pt * 500)
+        add(arp, pluck, e * BEAT / 2, 0.075)
+        add(arp, pluck, e * BEAT / 2 + BEAT * 0.75, 0.028)
+
+    out += drums + bass + arp
+
+    # Transition whooshes that peak on each cut.
+    wn = int(0.5 * SR)
+    noise = rng.standard_normal(wn)
+    spec = np.fft.rfft(noise)
+    fr = np.fft.rfftfreq(wn, 1 / SR)
+
+    def band(lo, hi):
+        sig = np.fft.irfft(spec * ((fr >= lo) & (fr < hi)), wn)
+        return sig / (sig.std() + 1e-9)
+
+    low, mid, high = band(0, 700), band(700, 3200), band(3200, 12000)
+    s = np.linspace(0, 1, wn)
+    whoosh = (low * (1 - s) ** 1.5 + mid * np.sin(np.pi * s) + high * s ** 1.5) * s ** 2.0
+    whoosh *= np.minimum(1, (1 - s) * 40)
+    for c in cuts:
+        add(out, whoosh, c - 0.5, 0.20)
+
+    for k, tk in enumerate(ticks):
+        bt = np.arange(int(0.07 * SR)) / SR
+        blip = np.sin(2 * np.pi * (950 + 110 * (k % 5)) * bt) * np.exp(-bt * 52)
+        add(out, blip, tk, 0.10)
+
+    if impact_at is not None:
+        it = np.arange(int(1.1 * SR)) / SR
+        boom = np.sin(2 * np.pi * np.cumsum(38 + 70 * np.exp(-it * 7)) / SR) * np.exp(-it * 3.2)
+        boom += np.diff(rng.standard_normal(len(it)), prepend=0) * np.exp(-it * 14) * 0.5
+        add(out, boom, impact_at, 0.55)
+
+    out = np.tanh(out * 1.25) / np.tanh(1.25)
+    out /= max(1e-6, float(np.max(np.abs(out)))) / 0.80
+    fade_in, fade_out = int(0.015 * SR), int(0.6 * SR)
+    out[:fade_in] *= np.linspace(0, 1, fade_in)
+    out[-fade_out:] *= np.linspace(1, 0, fade_out)
+    pcm = (out * 32767).astype("<i2")
+    stereo = np.repeat(pcm[:, None], 2, axis=1)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(SR)
+        wf.writeframes(stereo.tobytes())
+    return path
+
+
+# --------------------------------------------------------------------------- encoding
+
+class Encoder:
+    def __init__(self, audio, output, job_dir):
+        if not shutil.which(FFMPEG):
+            raise HTTPException(status_code=503, detail="FFmpeg is not installed on the video engine host.")
+        self.output = output
+        self.tmp = output.with_name(output.stem + ".part.mp4")
+        self.err_path = job_dir / "ffmpeg.log"
+        self.err = open(self.err_path, "wb")
+        cmd = [FFMPEG, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
+               "-i", str(audio),
+               "-c:v", "libx264", "-preset", PRESET, "-crf", "20", "-pix_fmt", "yuv420p", "-profile:v", "high",
+               "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-shortest", "-movflags", "+faststart", str(self.tmp)]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=self.err, stdout=subprocess.DEVNULL)
+
+    def write(self, frame):
+        try:
+            self.proc.stdin.write(frame.tobytes())
+        except BrokenPipeError:
+            self.abort("FFmpeg stopped early.")
+
+    def abort(self, why):
+        self.proc.kill()
+        self.err.close()
+        tail = self.err_path.read_text(errors="ignore")[-900:]
+        self.tmp.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"{why} {tail}".strip())
+
+    def finish(self):
+        self.proc.stdin.close()
+        code = self.proc.wait(timeout=120)
+        self.err.close()
+        if code != 0:
+            tail = self.err_path.read_text(errors="ignore")[-900:]
+            self.tmp.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"FFmpeg failed: {tail}")
+        os.replace(self.tmp, self.output)  # only a complete file ever gets the final name
+
+    def cancel(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        if not self.err.closed:
+            self.err.close()
+        self.tmp.unlink(missing_ok=True)
+
+
+# --------------------------------------------------------------------------- text reel
+
+def render_text_frame(f, scenes, total, brand_pill, scene_cache):
+    t = f / FPS
+    sc = next((s for s in scenes if t < s.end), scenes[-1])
+    ts = t - sc.start
+    pulse = math.exp(-((t % BEAT) / BEAT) * 5)
+    punch = 0.11 * math.exp(-ts * 9)
+    zoom = 1.04 + 0.025 * (ts / sc.dur) + 0.012 * pulse + punch
+    low = sc.bg.render(t, pulse)
+    frame = upscale_bg(low, zoom, *sc.drift)
+
+    if sc.kind == "text":
+        for w in sc.words:
+            p = (ts - w.t0) / 0.24
+            if p < 0:
+                continue
+            if p >= 1:
+                frame.paste(w.sprite, (int(w.cx - w.sprite.width / 2), int(w.cy - w.sprite.height / 2)), w.sprite)
+            else:
+                e = ease_out_back(p)
+                draw_sprite(frame, w.sprite, w.cx, w.cy, scale=0.45 + 0.55 * e, alpha=min(1, p * 4),
+                            dy=(1 - ease_out_cubic(p)) * 0.035 * H)
+    else:
+        for it in sc.words:
+            p = (ts - it.t0) / 0.30
+            if p < 0:
+                continue
+            e = ease_out_back(p) if p < 1 else 1.0
+            beat_pulse = 1 + it.pulse * pulse if it.pulse else 1.0
+            draw_sprite(frame, it.sprite, it.cx, it.cy, scale=(0.4 + 0.6 * e) * beat_pulse, alpha=min(1, p * 4),
+                        dy=(1 - ease_out_cubic(min(1, p))) * 0.03 * H)
+
+    if ts < 0.22:
+        a = 0.55 * (1 - ts / 0.22) ** 2
+        if sc.index == 0:
+            a *= 0.5  # first frame: don't blast the viewer
+        frame = Image.blend(frame, WHITE, a)
+    draw_ring(frame, ts)
+    draw_progress(frame, t, total, scenes)
+    frame.paste(brand_pill, ((W - brand_pill.width) // 2, int(H * 0.835)), brand_pill)
+    return frame
+
+
+def render_text_reel(lines, cta, output, job_dir):
+    scenes, total = build_timeline(lines, cta)
+    cuts = [s.start for s in scenes[1:]]
+    ticks = [s.start + w.t0 for s in scenes if s.kind == "text" for w in s.words]
+    audio = synth_audio(total, cuts, ticks, impact_at=scenes[-1].start, path=job_dir / "music.wav")
+    total_frames = int(round(total * FPS))
+    brand_pill = make_brand_pill()
+    enc = Encoder(audio, output, job_dir)
+    deadline = time.monotonic() + RENDER_TIMEOUT
     try:
-        subprocess.run(
-            [FFMPEG, "-y", *args],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=timeout
-        )
-    except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=504, detail="Video rendering timed out.")
-    except subprocess.CalledProcessError as exc:
-        detail = (exc.stderr or "FFmpeg rendering failed.")[-1200:]
-        raise HTTPException(status_code=500, detail=detail)
+        for f in range(total_frames):
+            if time.monotonic() > deadline:
+                raise HTTPException(status_code=504, detail="Video rendering timed out.")
+            enc.write(render_text_frame(f, scenes, total, brand_pill, None))
+        enc.finish()
+    except BaseException:
+        enc.cancel()
+        raise
+    return total
+
+
+# --------------------------------------------------------------------------- image reel
+
+def rounded_mask(size, radius):
+    m = Image.new("L", size, 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
+    return m
+
+
+def render_image_reel(source, output, job_dir):
+    dur = 12 * BEAT  # ~6.5 s
+    total_frames = int(round(dur * FPS))
+    with Image.open(source) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+    iw, ih = im.size
+    wide = iw / ih > 0.80  # landscape/square: blurred backdrop + floating card, not a harsh crop
+
+    if wide:
+        s = max(W / iw, H / ih)
+        cover = im.resize((max(W, int(iw * s)), max(H, int(ih * s))), Image.BICUBIC)
+        left, top = (cover.width - W) // 2, (cover.height - H) // 2
+        backdrop = cover.crop((left, top, left + W, top + H)).filter(ImageFilter.GaussianBlur(26))
+        backdrop = Image.blend(backdrop, Image.new("RGB", (W, H), (10, 8, 30)), 0.45)
+        cw = int(W * 0.90)
+        ch = int(cw * ih / iw)
+        if ch > H * 0.62:
+            ch = int(H * 0.62)
+            cw = int(ch * iw / ih)
+        card = im.resize((cw, ch), Image.LANCZOS).convert("RGBA")
+        card.putalpha(rounded_mask((cw, ch), int(W * 0.04)))
+        shadow = Image.new("RGBA", (cw + 120, ch + 120), (0, 0, 0, 0))
+        shadow.paste((0, 0, 0, 190), (60, 80, 60 + cw, 80 + ch), rounded_mask((cw, ch), int(W * 0.04)))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(26))
+    else:
+        s = max(W * 1.25 / iw, H * 1.25 / ih)
+        base = im.resize((int(iw * s), int(ih * s)), Image.BICUBIC)
+
+    brand_pill = make_brand_pill()
+    vignette = Image.fromarray((np.clip((1.0 - VIGNETTE[..., 0]) * 255 * 1.1, 0, 255)).astype(np.uint8), "L").resize((W, H), Image.BICUBIC)
+    black = Image.new("RGB", (W, H), (0, 0, 0))
+
+    # CTA that slides in for the last two beats.
+    label = DEFAULT_CTA
+    cf = get_font(int(W * 0.052))
+    pw, ph = int(cf.getlength(label)) + int(W * 0.11), int(W * 0.14)
+    cta = Image.new("RGBA", (pw + 80, ph + 80), (0, 0, 0, 0))
+    glow = Image.new("RGBA", cta.size, (0, 0, 0, 0))
+    ImageDraw.Draw(glow).rounded_rectangle((40, 40, 40 + pw, 40 + ph), radius=ph // 2, fill=(255, 221, 51, 160))
+    cta.alpha_composite(glow.filter(ImageFilter.GaussianBlur(14)))
+    ImageDraw.Draw(cta).rounded_rectangle((40, 40, 40 + pw, 40 + ph), radius=ph // 2, fill=(255, 221, 51, 255))
+    ImageDraw.Draw(cta).text((cta.width / 2, cta.height / 2 + 1), label, font=cf, fill=(22, 14, 52, 255), anchor="mm")
+
+    audio = synth_audio(dur, [], [], impact_at=None, path=job_dir / "music.wav")
+    enc = Encoder(audio, output, job_dir)
+    deadline = time.monotonic() + RENDER_TIMEOUT
+    drift_dir = 1 if (iw * 7 + ih) % 2 else -1
+    try:
+        for f in range(total_frames):
+            if time.monotonic() > deadline:
+                raise HTTPException(status_code=504, detail="Video rendering timed out.")
+            t = f / FPS
+            k = t / dur
+            pulse = math.exp(-((t % BEAT) / BEAT) * 5)
+            intro = 0.10 * math.exp(-t * 8)
+            if wide:
+                frame = backdrop.copy()
+                z = 1.0 + 0.08 * ease_in_out(k) + 0.012 * pulse + intro
+                cx, cy = W / 2 + drift_dir * 14 * math.sin(k * math.pi), H * 0.44
+                sh = shadow.resize((int(shadow.width * z), int(shadow.height * z)), Image.BILINEAR)
+                frame.paste(sh, (int(cx - sh.width / 2), int(cy - sh.height / 2 + 18)), sh)
+                c = card.resize((int(cw * z), int(ch * z)), Image.BICUBIC)
+                frame.paste(c, (int(cx - c.width / 2), int(cy - c.height / 2)), c)
+            else:
+                z = 1.0 + 0.16 * ease_in_out(k) + 0.015 * pulse + intro
+                bw, bh = W * 1.25 / z, H * 1.25 / z
+                # Pan slowly across the picture while zooming in.
+                mx, my = base.width - bw, base.height - bh
+                x0 = clamp(mx * (0.5 + drift_dir * 0.35 * (k - 0.5)), 0, mx)
+                y0 = clamp(my * (0.5 - 0.25 * (k - 0.5)), 0, my)
+                frame = base.resize((W, H), Image.BICUBIC, box=(x0, y0, x0 + bw, y0 + bh))
+            # Vignette for a cinematic feel.
+            frame = Image.composite(black, frame, vignette.point(lambda v: int(v * 0.8)))
+            if t < 0.2:
+                frame = Image.blend(frame, WHITE, 0.45 * (1 - t / 0.2) ** 2)
+            # Progress bar
+            margin = int(W * 0.05)
+            y = int(H * 0.045)
+            hh = max(6, W // 100)
+            over = Image.new("RGBA", frame.size, (0, 0, 0, 0))
+            od = ImageDraw.Draw(over)
+            od.rounded_rectangle((margin, y, W - margin, y + hh), radius=hh // 2, fill=(255, 255, 255, 70))
+            od.rounded_rectangle((margin, y, margin + max(hh, (W - 2 * margin) * k), y + hh), radius=hh // 2, fill=(255, 255, 255, 235))
+            frame.paste(over, (0, 0), over)
+            frame.paste(brand_pill, ((W - brand_pill.width) // 2, int(H * 0.835)), brand_pill)
+            # CTA slide-in
+            cs = (t - (dur - 2.2 * BEAT)) / 0.35
+            if cs > 0:
+                e = ease_out_back(cs)
+                draw_sprite(frame, cta, W / 2, H * 0.74, scale=(0.5 + 0.5 * e) * (1 + 0.04 * pulse),
+                            alpha=min(1, cs * 3), dy=(1 - ease_out_cubic(min(1, cs))) * H * 0.04)
+            enc.write(frame)
+        enc.finish()
+    except BaseException:
+        enc.cancel()
+        raise
+    return dur
+
+
+# --------------------------------------------------------------------------- housekeeping
+
+def prune_outputs():
+    cutoff = time.time() - KEEP_DAYS * 86400
+    for p in OUTPUT_DIR.glob("*.mp4"):
+        try:
+            if p.stat().st_mtime < cutoff:
+                p.unlink()
+        except OSError:
+            pass
+    for p in OUTPUT_DIR.glob("*.part.mp4"):
+        try:
+            if p.stat().st_mtime < time.time() - 3600:
+                p.unlink()
+        except OSError:
+            pass
+
+
+prune_outputs()
+
+
+# --------------------------------------------------------------------------- API
+
+@app.api_route("/", methods=["GET", "HEAD"])
+def root():
+    return {"ok": True, "service": "ShrikantAI Video Engine", "status": "running", "version": app.version}
 
 
 @app.get("/health")
 def health():
+    from PIL import features
     return {
         "ok": True,
         "service": "ShrikantAI Video Engine",
+        "version": app.version,
         "ffmpeg_available": bool(shutil.which(FFMPEG)),
-        "font_found": bool(font_path())
+        "font_found": bool(font_path()),
+        "complex_text_layout": bool(features.check("raqm")),
     }
 
 
 @app.post("/api/video/text")
 def text_video(payload: TextVideoRequest):
-    lines = [line.strip() for line in payload.script.splitlines() if line.strip()]
-    if not lines:
-        lines = textwrap.wrap(payload.prompt, width=42)
-    lines = lines[:8]
-
+    lines = split_lines(payload.prompt, payload.script)
     if not lines:
         raise HTTPException(status_code=400, detail="Add at least one scene or prompt.")
 
@@ -186,56 +819,25 @@ def text_video(payload: TextVideoRequest):
     job_dir.mkdir(parents=True, exist_ok=True)
     output_name = f"{job}.mp4"
     output = OUTPUT_DIR / output_name
-
-    try:
-        scene_files = []
-        for index, line in enumerate(lines):
-            scene = job_dir / f"scene-{index:02d}.png"
-            render_scene(line, index, len(lines), scene)
-            scene_files.append(scene)
-
-        concat = job_dir / "concat.txt"
-        with concat.open("w", encoding="utf-8") as handle:
-            for scene in scene_files:
-                handle.write(f"file '{scene.as_posix()}'\n")
-                handle.write("duration 3.5\n")
-            handle.write(f"file '{scene_files[-1].as_posix()}'\n")
-
-        run_ffmpeg([
-            "-f", "concat",
-            "-safe", "0",
-            "-i", str(concat),
-            "-vf", f"fps={FPS},format=yuv420p",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "23",
-            "-an",
-            "-movflags", "+faststart",
-            str(output)
-        ])
-    finally:
+    if not RENDER_SLOTS.acquire(timeout=RENDER_TIMEOUT):
         shutil.rmtree(job_dir, ignore_errors=True)
-
-    return {
-        "ok": True,
-        "filename": output_name,
-        "mode": "text_scene_video",
-        "ai_motion_generated": False
-    }
+        raise HTTPException(status_code=503, detail="The video engine is busy. Try again in a minute.")
+    try:
+        duration = render_text_reel(lines, payload.cta, output, job_dir)
+    finally:
+        RENDER_SLOTS.release()
+        shutil.rmtree(job_dir, ignore_errors=True)
+    prune_outputs()
+    return {"ok": True, "filename": output_name, "mode": "text_scene_video",
+            "duration": round(duration, 1), "ai_motion_generated": False}
 
 
 @app.post("/api/video/image")
 async def image_video(request: Request):
     mime = request.headers.get("content-type", "").lower()
-    extensions = {
-        "image/jpeg": ".jpg",
-        "image/png": ".png",
-        "image/webp": ".webp"
-    }
-
+    extensions = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
     if mime not in extensions:
         raise HTTPException(status_code=415, detail="Upload a JPG, PNG, or WebP image.")
-
     raw = await request.body()
     if not raw or len(raw) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="Image must be between 1 byte and 8 MB.")
@@ -247,52 +849,35 @@ async def image_video(request: Request):
     output_name = f"{job}.mp4"
     output = OUTPUT_DIR / output_name
 
-    try:
+    def work():
         source.write_bytes(raw)
-
         try:
             with Image.open(source) as im:
                 im.verify()
         except Exception:
             raise HTTPException(status_code=400, detail="The uploaded image could not be decoded.")
+        if not RENDER_SLOTS.acquire(timeout=RENDER_TIMEOUT):
+            raise HTTPException(status_code=503, detail="The video engine is busy. Try again in a minute.")
+        try:
+            return render_image_reel(source, output, job_dir)
+        finally:
+            RENDER_SLOTS.release()
 
-        run_ffmpeg([
-            "-loop", "1",
-            "-framerate", str(FPS),
-            "-i", str(source),
-            "-vf",
-            "scale=900:1600:force_original_aspect_ratio=increase,"
-            "crop=900:1600,"
-            "zoompan=z='min(zoom+0.0012,1.12)':"
-            "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-            f"d=1:s={WIDTH}x{HEIGHT}:fps={FPS},format=yuv420p",
-            "-t", "6",
-            "-an",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "23",
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
-            str(output)
-        ])
+    from starlette.concurrency import run_in_threadpool
+    try:
+        duration = await run_in_threadpool(work)
     finally:
         shutil.rmtree(job_dir, ignore_errors=True)
-
-    return {
-        "ok": True,
-        "filename": output_name,
-        "mode": "image_motion_effect",
-        "ai_motion_generated": False
-    }
+    prune_outputs()
+    return {"ok": True, "filename": output_name, "mode": "image_motion_effect",
+            "duration": round(duration, 1), "ai_motion_generated": False}
 
 
 @app.get("/media/{filename}")
 def media(filename: str):
     if not re.fullmatch(r"[a-f0-9]{32}\.mp4", filename):
         raise HTTPException(status_code=404, detail="Video not found.")
-
     path = OUTPUT_DIR / filename
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Video not found.")
-
     return FileResponse(path, media_type="video/mp4", filename=filename)

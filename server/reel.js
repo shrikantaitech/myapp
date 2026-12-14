@@ -54,7 +54,7 @@ Style: Brand,DejaVu Sans,30,&H40FFFFFF,-1,2,60,60,180,0,0
 [Events]
 Format: Layer, Start, End, Style, Text
 Dialogue: 0,${clock(0)},${clock(times.at(-1))},Brand,ShrikantAI Innovation
-${slides.map((t, i) => `Dialogue: 0,${clock(times[i])},${clock(times[i + 1])},Main,${clean(t)}`).join('\n')}
+${slides.map((t, i) => `Dialogue: 0,${clock(times[i])},${clock(times[i + 1])},Main,{\\fad(70,0)\\fscx70\\fscy70\\t(0,220,\\fscx100\\fscy100)}${clean(t)}`).join('\n')}
 `;
 
 const jobs = new Map();

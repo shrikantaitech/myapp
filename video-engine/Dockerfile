@@ -6,6 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
     fonts-noto-core \
     fontconfig \
+    libfribidi0 \
+    libharfbuzz0b \
     && fc-cache -f -v \
     && rm -rf /var/lib/apt/lists/*
 
@@ -17,6 +19,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Application
 COPY app ./app
+COPY fonts ./fonts
 
 # Video storage
 ENV VIDEO_OUTPUT_DIR=/var/data/output
