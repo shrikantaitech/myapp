@@ -23,7 +23,14 @@ WORK_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="ShrikantAI Video Engine", version="1.0.0")
 
-
+@app.api_route("/", methods=["GET", "HEAD"])
+def root():
+    return {
+        "ok": True,
+        "service": "ShrikantAI Video Engine",
+        "status": "running",
+        "version": "1.0.0"
+    }
 class TextVideoRequest(BaseModel):
     prompt: str = Field(min_length=5, max_length=1200)
     script: str = Field(default="", max_length=3000)
