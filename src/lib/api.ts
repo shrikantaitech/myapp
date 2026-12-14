@@ -96,3 +96,9 @@ export const createImageVideo = async (file: File, caption: string) => {
   if (!response.ok) throw new Error(data.error || `Image video request failed (${response.status})`);
   return data as { ok: boolean; post: SocialPost };
 };
+
+// Auto viral reel: only an idea is needed. The server researches trends, writes the script and records the voice-over.
+export type AutoReelState = { status: 'working' | 'done' | 'failed'; step: string; error: string; warning: string; post: SocialPost | null };
+export const startAutoReel = (idea: string, language: 'mr' | 'hi' | 'en') =>
+  call<{ jobId: string }>('/api/social/video/auto', { body: { idea, language } });
+export const autoReelStatus = (jobId: string) => call<AutoReelState>(`/api/social/video/auto/${encodeURIComponent(jobId)}`);

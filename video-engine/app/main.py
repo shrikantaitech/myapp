@@ -9,6 +9,8 @@ What makes the output feel like a real Reel rather than a slideshow:
   * Cut effects: flash, shock-wave ring, whoosh sound; a story-style progress bar on top.
   * A branded call-to-action end card with a pulsing button and an impact hit.
 """
+import base64
+import io
 import math
 import os
 import re
@@ -44,6 +46,8 @@ DEFAULT_CTA = os.getenv("VIDEO_CTA", "Follow for more")
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 BPM = 110
 BEAT = 60.0 / BPM
+VOICE_LEAD = 0.18  # silence before a voice line starts in its scene
+VOICE_TAIL = 0.32
 SR = 44100
 KEEP_DAYS = int(os.getenv("VIDEO_KEEP_DAYS", "7"))
 
@@ -53,12 +57,22 @@ WORK_DIR.mkdir(parents=True, exist_ok=True)
 # One render at a time by default: it is CPU heavy and the host is usually small.
 RENDER_SLOTS = threading.BoundedSemaphore(int(os.getenv("VIDEO_MAX_JOBS", "1")))
 
-app = FastAPI(title="ShrikantAI Video Engine", version="2.0.0")
+app = FastAPI(title="ShrikantAI Video Engine", version="2.1.0")
 
 
 class TextVideoRequest(BaseModel):
     prompt: str = Field(min_length=5, max_length=1200)
     script: str = Field(default="", max_length=3000)
+    cta: str = Field(default="", max_length=60)
+
+
+class VoicedScene(BaseModel):
+    text: str = Field(min_length=1, max_length=200)
+    audio_b64: str = Field(default="", max_length=8_000_000)  # WAV; empty = music-only scene
+
+
+class VoicedRequest(BaseModel):
+    scenes: list[VoicedScene] = Field(min_length=1, max_length=10)
     cta: str = Field(default="", max_length=60)
 
 
@@ -266,7 +280,7 @@ def pick_highlights(words):
     return set(idx[:2])
 
 
-def layout_text_scene(scene, text, first):
+def layout_text_scene(scene, text, first, voice_dur=0.0):
     words = [w.upper() if w.isascii() else w for w in text.split()]
     if not words:
         words = ["..."]
@@ -298,6 +312,15 @@ def layout_text_scene(scene, text, first):
     block_h = len(lines) * line_h
     top = H * 0.47 - block_h / 2
     gap = clamp((scene.dur * 0.55 - 0.1) / max(n, 1), 0.07, 0.28)
+    if voice_dur > 0:  # words appear as they are spoken
+        weights = [len(w) + 1 for w in words]
+        cum, acc = [], 0
+        for wt in weights:
+            cum.append(acc)
+            acc += wt
+        t0s = [max(0.05, VOICE_LEAD - 0.04 + voice_dur * c / acc) for c in cum]
+    else:
+        t0s = [0.10 + i * gap for i in range(n)]
     for li, line in enumerate(lines):
         total = sum(widths[i] for i in line) + space * (len(line) - 1)
         x = (W - total) / 2
@@ -305,7 +328,7 @@ def layout_text_scene(scene, text, first):
         for i in line:
             accent = scene.pal["accent"]
             sp, adv, pad = text_sprite(words[i], size, fill=accent if i in hi else (255, 255, 255))
-            scene.words.append(Word(sp, x + adv / 2, cy, 0.10 + i * gap))
+            scene.words.append(Word(sp, x + adv / 2, cy, t0s[i]))
             x += widths[i] + space
 
 
@@ -328,15 +351,24 @@ def beats_for(n_words):
     return int(min(max(3, round((1.0 + 0.30 * n_words) / BEAT)), 10))
 
 
-def build_timeline(lines, cta):
+def build_timeline(lines, cta, voices=None):
+    """voices: optional list (same length as lines) of float32 mono arrays at SR, or None entries."""
     scenes, t = [], 0.0
     for i, line in enumerate(lines):
-        dur = beats_for(len(line.split())) * BEAT
+        v = voices[i] if voices else None
+        if v is not None and len(v):
+            vdur = len(v) / SR
+            dur = max(1.5, VOICE_LEAD + vdur + VOICE_TAIL)
+        else:
+            vdur = 0.0
+            dur = beats_for(len(line.split())) * BEAT
         sc = Scene("text", t, dur, PALETTES[i % len(PALETTES)], i)
-        layout_text_scene(sc, line, first=(i == 0))
+        sc.voice = v if vdur else None
+        layout_text_scene(sc, line, first=(i == 0), voice_dur=vdur)
         scenes.append(sc)
         t += dur
     end = Scene("cta", t, 5 * BEAT, PALETTES[1], len(lines))
+    end.voice = None
     layout_cta_scene(end, cta)
     scenes.append(end)
     return scenes, t + end.dur
@@ -446,7 +478,7 @@ WHITE = Image.new("RGB", (W, H), (255, 255, 255))
 
 # --------------------------------------------------------------------------- audio
 
-def synth_audio(total, cuts, ticks, impact_at=None, path=None):
+def synth_audio(total, cuts, ticks, impact_at=None, path=None, voice_track=None):
     """An original, copyright-free beat: kick, clap, hats, ducked bass, plucked arp, whooshes."""
     n = int(total * SR)
     out = np.zeros(n, np.float32)
@@ -505,6 +537,16 @@ def synth_audio(total, cuts, ticks, impact_at=None, path=None):
 
     out += drums + bass + arp
 
+    if voice_track is not None:
+        # Music sits low and ducks further under the speech so the voice is always clear.
+        frame = 441
+        m = n // frame
+        env = np.abs(voice_track[: m * frame]).reshape(m, frame).max(1)
+        env = np.convolve(env, np.ones(14) / 14, mode="same")
+        duck_small = 1 - 0.62 * np.clip(env * 5, 0, 1)
+        duck = np.interp(np.arange(n) / frame, np.arange(m), duck_small).astype(np.float32)
+        out *= 0.50 * duck
+
     # Transition whooshes that peak on each cut.
     wn = int(0.5 * SR)
     noise = rng.standard_normal(wn)
@@ -533,6 +575,8 @@ def synth_audio(total, cuts, ticks, impact_at=None, path=None):
         boom += np.diff(rng.standard_normal(len(it)), prepend=0) * np.exp(-it * 14) * 0.5
         add(out, boom, impact_at, 0.55)
 
+    if voice_track is not None:
+        out += voice_track * 0.95
     out = np.tanh(out * 1.25) / np.tanh(1.25)
     out /= max(1e-6, float(np.max(np.abs(out)))) / 0.80
     fade_in, fade_out = int(0.015 * SR), int(0.6 * SR)
@@ -639,11 +683,20 @@ def render_text_frame(f, scenes, total, brand_pill, scene_cache):
     return frame
 
 
-def render_text_reel(lines, cta, output, job_dir):
-    scenes, total = build_timeline(lines, cta)
+def render_text_reel(lines, cta, output, job_dir, voices=None):
+    scenes, total = build_timeline(lines, cta, voices)
     cuts = [s.start for s in scenes[1:]]
-    ticks = [s.start + w.t0 for s in scenes if s.kind == "text" for w in s.words]
-    audio = synth_audio(total, cuts, ticks, impact_at=scenes[-1].start, path=job_dir / "music.wav")
+    voiced = bool(voices) and any(v is not None for v in voices)
+    ticks = [] if voiced else [s.start + w.t0 for s in scenes if s.kind == "text" for w in s.words]
+    track = None
+    if voiced:
+        track = np.zeros(int(total * SR) + SR, np.float32)
+        for s in scenes:
+            if s.kind == "text" and getattr(s, "voice", None) is not None:
+                i0 = int((s.start + VOICE_LEAD) * SR)
+                track[i0:i0 + len(s.voice)] += s.voice
+        track = track[: int(total * SR)]
+    audio = synth_audio(total, cuts, ticks, impact_at=scenes[-1].start, path=job_dir / "music.wav", voice_track=track)
     total_frames = int(round(total * FPS))
     brand_pill = make_brand_pill()
     enc = Encoder(audio, output, job_dir)
@@ -767,6 +820,31 @@ def render_image_reel(source, output, job_dir):
     return dur
 
 
+def decode_voice(b64):
+    """WAV (any rate, mono/stereo 16-bit) -> trimmed float32 mono at SR, or None when empty."""
+    if not b64:
+        return None
+    try:
+        with wave.open(io.BytesIO(base64.b64decode(b64)), "rb") as wf:
+            ch, width, rate, frames = wf.getnchannels(), wf.getsampwidth(), wf.getframerate(), wf.readframes(wf.getnframes())
+        if width != 2:
+            raise ValueError("16-bit WAV required")
+        x = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+        if ch > 1:
+            x = x.reshape(-1, ch).mean(1)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Voice audio could not be read: {exc}")
+    if rate != SR and len(x):
+        x = np.interp(np.arange(int(len(x) * SR / rate)) * rate / SR, np.arange(len(x)), x).astype(np.float32)
+    loud = np.where(np.abs(x) > 0.02)[0]
+    if not len(loud):
+        return None
+    margin = int(0.04 * SR)
+    x = x[max(0, loud[0] - margin): loud[-1] + margin]
+    peak = float(np.max(np.abs(x)))
+    return (x * (0.9 / peak)).astype(np.float32) if peak > 0 else None
+
+
 # --------------------------------------------------------------------------- housekeeping
 
 def prune_outputs():
@@ -830,6 +908,30 @@ def text_video(payload: TextVideoRequest):
     prune_outputs()
     return {"ok": True, "filename": output_name, "mode": "text_scene_video",
             "duration": round(duration, 1), "ai_motion_generated": False}
+
+
+@app.post("/api/video/voiced")
+def voiced_video(payload: VoicedRequest):
+    """Reel with a human voice-over: scene length and word pop-ins follow the speech."""
+    lines = [sc.text.strip() for sc in payload.scenes]
+    voices = [decode_voice(sc.audio_b64) for sc in payload.scenes]
+    job = uuid.uuid4().hex
+    job_dir = WORK_DIR / job
+    job_dir.mkdir(parents=True, exist_ok=True)
+    output_name = f"{job}.mp4"
+    output = OUTPUT_DIR / output_name
+    if not RENDER_SLOTS.acquire(timeout=RENDER_TIMEOUT):
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=503, detail="The video engine is busy. Try again in a minute.")
+    try:
+        duration = render_text_reel(lines, payload.cta, output, job_dir, voices)
+    finally:
+        RENDER_SLOTS.release()
+        shutil.rmtree(job_dir, ignore_errors=True)
+    prune_outputs()
+    return {"ok": True, "filename": output_name, "mode": "viral_voiceover_reel",
+            "duration": round(duration, 1), "voiced": any(v is not None for v in voices),
+            "ai_motion_generated": False}
 
 
 @app.post("/api/video/image")

@@ -1,6 +1,7 @@
 // Instagram content agent: plan -> founder approves -> auto publish.
 import { askJson } from './llm.js';
 import { trendingHeadlines, renderReel } from './reel.js';
+import { planReel, voiceScenes } from './autoreel.js';
 
 const DAY = 86400000, IST = 19800000;
 // Instagram-user tokens start with "IG" and need graph.instagram.com; others use graph.facebook.com.
@@ -169,6 +170,43 @@ export function registerSocial(app, { getDb, save, log, id }) {
     } catch (error) {
       res.status(502).json({ error: error.message || 'Could not create the image video.' });
     }
+  });
+
+  // Auto viral reel: the owner gives only an idea. Runs as a background job because it takes 1-2 minutes.
+  const autoJobs = new Map();
+  app.post('/api/social/video/auto', (req, res) => {
+    const idea = text(req.body?.idea, 600), language = ['mr', 'hi', 'en'].includes(req.body?.language) ? req.body.language : 'mr';
+    if (idea.length < 5) return res.status(400).json({ error: 'Write your video idea first.' });
+    if ([...autoJobs.values()].some(j => j.status === 'working')) return res.status(409).json({ error: 'A reel is already being created. Wait for it to finish.' });
+    for (const [k, j] of autoJobs) if (Date.now() - j.at > 3600000) autoJobs.delete(k);
+    const jobId = id(), job = { status: 'working', step: 'Reading today\'s trends and writing the script…', at: Date.now() };
+    autoJobs.set(jobId, job);
+    (async () => {
+      const plan = await planReel(idea, language);
+      const voices = await voiceScenes(plan.scenes, language, step => { job.step = step; });
+      const missing = voices.filter(v => !v).length;
+      job.step = 'Rendering the video…';
+      const generated = await callVideoEngine('/api/video/voiced', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scenes: plan.scenes.map((s, i) => ({ text: s.screen, audio_b64: voices[i] || '' })) })
+      });
+      const hook = plan.scenes[0].screen, postId = id();
+      const tagLine = [...plan.hashtags.map(h => `#${h}`), tags('Pune')].join(' ');
+      const post = {
+        id: postId, audience: 'Instagram audience', area: 'Pune', format: 'reel', hook,
+        script: `${plan.scenes.map((s, i) => `${i + 1}. ${s.screen}\n   🎙 ${s.voice}`).join('\n')}\n\nTrend used: ${plan.trend || 'none'}\nWhy it should work: ${plan.why}`,
+        caption: `${plan.caption || hook}\n\n${CTA}\n${LINK}\n\n${tagLine}`,
+        mediaUrl: generated.mediaUrl, videoMode: generated.mode, status: 'draft', error: '', scheduledAt: new Date(Date.now() + DAY).toISOString()
+      };
+      posts().push(post); save(); log('social_video_created', { postId, mode: post.videoMode });
+      Object.assign(job, { status: 'done', step: 'Done', post, warning: missing ? `${missing} of ${voices.length} voice lines could not be recorded (check GEMINI_API_KEY and TTS quota). Those scenes have music only.` : '' });
+    })().catch(error => Object.assign(job, { status: 'failed', error: error.message || 'Could not create the reel.' }));
+    res.status(202).json({ jobId });
+  });
+  app.get('/api/social/video/auto/:jobId', (req, res) => {
+    const job = autoJobs.get(req.params.jobId);
+    if (!job) return res.status(404).json({ error: 'Job not found. Start again.' });
+    res.json({ status: job.status, step: job.step, error: job.error || '', warning: job.warning || '', post: job.post || null });
   });
 
   app.get('/api/social', (_req, res) => res.json({ connected: connected(), posts: [...posts()].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt)) }));

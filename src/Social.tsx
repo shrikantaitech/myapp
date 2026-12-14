@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   getSocial, planSocial, saveSocial, trendSocial,
-  createTextVideo, createImageVideo, type SocialPost
+  createTextVideo, createImageVideo, startAutoReel, autoReelStatus, type SocialPost
 } from './lib/api';
 
 const local = (iso: string) => new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -38,6 +38,10 @@ export default function Social() {
   const [caption, setCaption] = useState('');
   const [image, setImage] = useState<File | null>(null);
   const [imageCaption, setImageCaption] = useState('');
+  const [idea, setIdea] = useState('');
+  const [lang, setLang] = useState<'mr' | 'hi' | 'en'>('mr');
+  const [autoStep, setAutoStep] = useState('');
+  const [autoWarn, setAutoWarn] = useState('');
 
   const load = useCallback(() => getSocial().then(setData), []);
   useEffect(() => { load().catch(e => setError(e.message)); }, [load]);
@@ -48,6 +52,23 @@ export default function Social() {
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
+
+  // Starts the background job, then checks it every 3 seconds until the reel is ready.
+  const makeAutoReel = () => run(async () => {
+    if (idea.trim().length < 5) throw new Error('Write your video idea first.');
+    setAutoWarn(''); setAutoStep('Starting…');
+    try {
+      const { jobId } = await startAutoReel(idea, lang);
+      for (let i = 0; i < 120; i++) {
+        await new Promise(r => setTimeout(r, 3000));
+        const s = await autoReelStatus(jobId);
+        setAutoStep(s.step);
+        if (s.status === 'failed') throw new Error(s.error);
+        if (s.status === 'done') { setAutoWarn(s.warning); setIdea(''); return; }
+      }
+      throw new Error('Still working after 6 minutes. Check the drafts below in a minute.');
+    } finally { setAutoStep(''); }
+  });
 
   const makeTextVideo = () => run(async () => {
     if (prompt.trim().length < 5) throw new Error('Write a video idea or prompt first.');
@@ -74,6 +95,16 @@ export default function Social() {
     </section>
 
     {error && <div className="alert error">{error}</div>}
+
+    <section className="panel">
+      <div className="panelHead"><h3>Auto Viral Reel (human voice-over)</h3><span className="status">AI plans everything</span></div>
+      <p className="muted">Write only the idea. The agent reads today's trends, writes a hook-first script, records a natural voice-over and renders the Reel. You review it, then approve.</p>
+      <label>Your idea<textarea rows={3} maxLength={600} value={idea} onChange={e => setIdea(e.target.value)} placeholder="उदा. Dental clinics चे missed calls आणि WhatsApp AI automation" /></label>
+      <label>Voice language<select value={lang} onChange={e => setLang(e.target.value as 'mr' | 'hi' | 'en')}><option value="mr">मराठी (Marathi)</option><option value="hi">हिंदी (Hindi)</option><option value="en">English (Indian)</option></select></label>
+      <div className="inlineActions"><button className="primary" disabled={busy || idea.trim().length < 5} onClick={makeAutoReel}>{busy && autoStep ? autoStep : 'Create viral Reel'}</button></div>
+      {autoWarn && <div className="alert error">{autoWarn}</div>}
+      <p className="muted">Takes 1–2 minutes. Needs GROQ or GEMINI key for the script and GEMINI key for the voice. Nobody can guarantee views; this maximises the odds with a strong hook, a trend link, one clear action and a caption that asks a question.</p>
+    </section>
 
     <section className="panel">
       <div className="panelHead"><h3>ShrikantAI Video Creator</h3><span className="status">No paid video API</span></div>

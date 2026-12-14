@@ -27,12 +27,12 @@ const clean = s => String(s).replace(/[^\x20-\x7E]|[{}\\]/g, '').trim();
 const clock = sec => `0:${String(Math.floor(sec / 60)).padStart(2, '0')}:${(sec % 60).toFixed(2).padStart(5, '0')}`;
 
 // Marathi voiceover from Gemini TTS. Returns null when no key is set (silent reel).
-async function speak(script) {
+export async function speak(script, style = 'Say in natural, warm, conversational Pune Marathi, like a local person talking to a shop owner, not like an announcer:') {
   if (!process.env.GEMINI_API_KEY) return null;
   const model = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, signal: AbortSignal.timeout(90000),
-    body: JSON.stringify({ contents: [{ parts: [{ text: `Say in natural, warm, conversational Pune Marathi, like a local person talking to a shop owner, not like an announcer:\n${script}` }] }],
+    body: JSON.stringify({ contents: [{ parts: [{ text: `${style}\n${script}` }] }],
       generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: process.env.GEMINI_TTS_VOICE || 'Sulafat' } } } } })
   });
   const data = await res.json().catch(() => ({}));
