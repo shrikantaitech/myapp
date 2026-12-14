@@ -57,7 +57,7 @@ WORK_DIR.mkdir(parents=True, exist_ok=True)
 # One render at a time by default: it is CPU heavy and the host is usually small.
 RENDER_SLOTS = threading.BoundedSemaphore(int(os.getenv("VIDEO_MAX_JOBS", "1")))
 
-app = FastAPI(title="ShrikantAI Video Engine", version="2.1.0")
+app = FastAPI(title="ShrikantAI Video Engine", version="2.2.0")
 
 
 class TextVideoRequest(BaseModel):
@@ -67,13 +67,15 @@ class TextVideoRequest(BaseModel):
 
 
 class VoicedScene(BaseModel):
-    text: str = Field(min_length=1, max_length=200)
-    audio_b64: str = Field(default="", max_length=8_000_000)  # WAV; empty = music-only scene
+    text: str = Field(min_length=1, max_length=200)               # on-screen text
+    voice_text: str = Field(default="", max_length=300)           # spoken line; the engine records it (free neural voice)
+    audio_b64: str = Field(default="", max_length=8_000_000)      # or a ready WAV; empty + no voice_text = music-only scene
 
 
 class VoicedRequest(BaseModel):
     scenes: list[VoicedScene] = Field(min_length=1, max_length=10)
     cta: str = Field(default="", max_length=60)
+    lang: str = Field(default="mr", pattern="^(mr|hi|en)$")
 
 
 # --------------------------------------------------------------------------- fonts
@@ -605,6 +607,7 @@ class Encoder:
         cmd = [FFMPEG, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
                "-i", str(audio),
                "-c:v", "libx264", "-preset", PRESET, "-crf", "20", "-pix_fmt", "yuv420p", "-profile:v", "high",
+               "-threads", "1", "-x264-params", "rc-lookahead=5:ref=2:bframes=2",
                "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-shortest", "-movflags", "+faststart", str(self.tmp)]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=self.err, stdout=subprocess.DEVNULL)
 
@@ -820,20 +823,15 @@ def render_image_reel(source, output, job_dir):
     return dur
 
 
-def decode_voice(b64):
-    """WAV (any rate, mono/stereo 16-bit) -> trimmed float32 mono at SR, or None when empty."""
-    if not b64:
-        return None
-    try:
-        with wave.open(io.BytesIO(base64.b64decode(b64)), "rb") as wf:
-            ch, width, rate, frames = wf.getnchannels(), wf.getsampwidth(), wf.getframerate(), wf.readframes(wf.getnframes())
-        if width != 2:
-            raise ValueError("16-bit WAV required")
-        x = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
-        if ch > 1:
-            x = x.reshape(-1, ch).mean(1)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Voice audio could not be read: {exc}")
+def decode_wav_bytes(raw):
+    """WAV (any rate, mono/stereo 16-bit) -> trimmed, level-matched float32 mono at SR, or None when silent."""
+    with wave.open(io.BytesIO(raw), "rb") as wf:
+        ch, width, rate, frames = wf.getnchannels(), wf.getsampwidth(), wf.getframerate(), wf.readframes(wf.getnframes())
+    if width != 2:
+        raise ValueError("16-bit WAV required")
+    x = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+    if ch > 1:
+        x = x.reshape(-1, ch).mean(1)
     if rate != SR and len(x):
         x = np.interp(np.arange(int(len(x) * SR / rate)) * rate / SR, np.arange(len(x)), x).astype(np.float32)
     loud = np.where(np.abs(x) > 0.02)[0]
@@ -843,6 +841,48 @@ def decode_voice(b64):
     x = x[max(0, loud[0] - margin): loud[-1] + margin]
     peak = float(np.max(np.abs(x)))
     return (x * (0.9 / peak)).astype(np.float32) if peak > 0 else None
+
+
+def decode_voice(b64):
+    if not b64:
+        return None
+    try:
+        return decode_wav_bytes(base64.b64decode(b64))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Voice audio could not be read: {exc}")
+
+
+# Free Microsoft neural voices through edge-tts: no API key and no daily quota.
+EDGE_VOICES = {
+    "mr": os.getenv("EDGE_VOICE_MR", "mr-IN-AarohiNeural"),
+    "hi": os.getenv("EDGE_VOICE_HI", "hi-IN-SwaraNeural"),
+    "en": os.getenv("EDGE_VOICE_EN", "en-IN-NeerjaNeural"),
+}
+
+
+def edge_speak(text, lang):
+    """Speak one line. Returns trimmed float32 audio at SR, or None if the voice service is unreachable."""
+    try:
+        import asyncio
+        import edge_tts
+
+        async def go():
+            data = bytearray()
+            comm = edge_tts.Communicate(text, EDGE_VOICES.get(lang, EDGE_VOICES["mr"]), rate="+6%")
+            async for chunk in comm.stream():
+                if chunk["type"] == "audio":
+                    data.extend(chunk["data"])
+            return bytes(data)
+
+        mp3 = asyncio.run(asyncio.wait_for(go(), 30))
+        if not mp3:
+            return None
+        wav = subprocess.run([FFMPEG, "-v", "error", "-i", "pipe:0", "-ac", "1", "-ar", str(SR), "-f", "wav", "pipe:1"],
+                             input=mp3, capture_output=True, timeout=40, check=True).stdout
+        return decode_wav_bytes(wav)
+    except Exception as exc:
+        print(f"[voice] could not record '{text[:30]}': {exc}")
+        return None
 
 
 # --------------------------------------------------------------------------- housekeeping
@@ -914,7 +954,12 @@ def text_video(payload: TextVideoRequest):
 def voiced_video(payload: VoicedRequest):
     """Reel with a human voice-over: scene length and word pop-ins follow the speech."""
     lines = [sc.text.strip() for sc in payload.scenes]
-    voices = [decode_voice(sc.audio_b64) for sc in payload.scenes]
+    voices = []
+    for sc in payload.scenes:
+        v = decode_voice(sc.audio_b64)
+        if v is None and not sc.audio_b64 and sc.voice_text.strip():
+            v = edge_speak(sc.voice_text.strip(), payload.lang)
+        voices.append(v)
     job = uuid.uuid4().hex
     job_dir = WORK_DIR / job
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -930,7 +975,8 @@ def voiced_video(payload: VoicedRequest):
         shutil.rmtree(job_dir, ignore_errors=True)
     prune_outputs()
     return {"ok": True, "filename": output_name, "mode": "viral_voiceover_reel",
-            "duration": round(duration, 1), "voiced": any(v is not None for v in voices),
+            "duration": round(duration, 1), "voice_scenes": sum(v is not None for v in voices),
+            "total_scenes": len(voices),
             "ai_motion_generated": False}
 
 

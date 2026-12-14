@@ -55,16 +55,23 @@ function toWav(buf) {
   return Buffer.concat([h, buf]);
 }
 
-// One TTS call per scene so every scene is exactly as long as its speech. null = that scene stays music-only.
+// Default voice: the video engine records each line with a free neural Marathi/Hindi/English voice (no key, no daily quota).
+// VOICE_PROVIDER=gemini uses Gemini TTS instead: nicer, but the free tier allows only about 10 requests a day, so a 6-scene reel is 6 requests.
 export async function voiceScenes(scenes, language, onStep = () => {}) {
+  if ((process.env.VOICE_PROVIDER || 'edge') !== 'gemini') return scenes.map(() => null);
   const style = (LANGUAGES[language] || LANGUAGES.mr).style;
   const out = [];
+  let quota = false;
   for (const [i, s] of scenes.entries()) {
     onStep(`Recording voice-over ${i + 1}/${scenes.length}…`);
     let wav = null;
-    for (let attempt = 0; attempt < 2 && !wav; attempt++) {
+    for (let attempt = 0; attempt < 2 && !wav && !quota; attempt++) {
       try { const audio = await speak(s.voice, style); wav = audio ? toWav(audio).toString('base64') : null; if (!audio) break; }
-      catch (e) { console.warn(`TTS scene ${i + 1} failed: ${e.message}`); await new Promise(r => setTimeout(r, 2500)); }
+      catch (e) {
+        console.warn(`TTS scene ${i + 1} failed: ${String(e.message).slice(0, 120)}`);
+        if (/quota|rate/i.test(e.message)) quota = true; // retrying a spent quota only wastes time
+        else await new Promise(r => setTimeout(r, 2500));
+      }
     }
     out.push(wav);
   }

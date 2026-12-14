@@ -27,6 +27,23 @@ async function callVideoEngine(path, options = {}) {
   return { ...data, mediaUrl: `${VIDEO_ENGINE_PUBLIC_URL}/media/${encodeURIComponent(data.filename)}` };
 }
 
+// Render's free disk is wiped on every restart, so a finished video is copied to Supabase Storage (public bucket "reels")
+// to keep its link alive until Instagram publishes it. Falls back to the engine link if Supabase is not configured.
+async function persist(generated) {
+  const base = (process.env.SUPABASE_URL || '').replace(/\/$/, ''), key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!base || !key) return generated.mediaUrl;
+  try {
+    const src = await fetch(generated.mediaUrl, { signal: AbortSignal.timeout(60000) });
+    if (!src.ok) throw new Error(`engine HTTP ${src.status}`);
+    const bytes = Buffer.from(await src.arrayBuffer());
+    const auth = { Authorization: `Bearer ${key}`, apikey: key };
+    await fetch(`${base}/storage/v1/bucket`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'reels', name: 'reels', public: true }), signal: AbortSignal.timeout(15000) }).catch(() => {});
+    const up = await fetch(`${base}/storage/v1/object/reels/${encodeURIComponent(generated.filename)}`, { method: 'POST', headers: { ...auth, 'Content-Type': 'video/mp4', 'x-upsert': 'true' }, body: bytes, signal: AbortSignal.timeout(90000) });
+    if (!up.ok) throw new Error(`storage HTTP ${up.status}`);
+    return `${base}/storage/v1/object/public/reels/${encodeURIComponent(generated.filename)}`;
+  } catch (error) { console.warn(`Could not keep a durable copy of the video: ${error.message}`); return generated.mediaUrl; }
+}
+
 const TOPICS = [
   ['Dental clinics', 'missed patient calls and forgotten recalls', 'reel'],
   ['Laundry & dry cleaning', 'repeated "are my clothes ready?" calls', 'reel'],
@@ -125,7 +142,7 @@ export function registerSocial(app, { getDb, save, log, id }) {
       const post = {
         id: postId, audience: 'Instagram audience', area: 'Pune', format: 'reel',
         hook, script: script || prompt, caption: caption || `${hook}\n\n${CTA}\n${LINK}\n\n${tags('Pune')}`,
-        mediaUrl: generated.mediaUrl, videoMode: generated.mode || 'text_scene_video',
+        mediaUrl: await persist(generated), videoMode: generated.mode || 'text_scene_video',
         status: 'draft', error: '', scheduledAt: new Date(Date.now() + DAY).toISOString()
       };
       posts().push(post); save();
@@ -161,7 +178,7 @@ export function registerSocial(app, { getDb, save, log, id }) {
         id: postId, audience: 'Instagram audience', area: 'Pune', format: 'reel',
         hook: 'Image motion Reel', script: 'Created from an uploaded image using a cinematic pan/zoom motion effect.',
         caption: caption || `${CTA}\n${LINK}\n\n${tags('Pune')}`,
-        mediaUrl: generated.mediaUrl, videoMode: generated.mode || 'image_motion_effect',
+        mediaUrl: await persist(generated), videoMode: generated.mode || 'image_motion_effect',
         status: 'draft', error: '', scheduledAt: new Date(Date.now() + DAY).toISOString()
       };
       posts().push(post); save();
@@ -184,22 +201,22 @@ export function registerSocial(app, { getDb, save, log, id }) {
     (async () => {
       const plan = await planReel(idea, language);
       const voices = await voiceScenes(plan.scenes, language, step => { job.step = step; });
-      const missing = voices.filter(v => !v).length;
-      job.step = 'Rendering the video…';
+      job.step = 'Recording voice and rendering the video…';
       const generated = await callVideoEngine('/api/video/voiced', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scenes: plan.scenes.map((s, i) => ({ text: s.screen, audio_b64: voices[i] || '' })) })
+        body: JSON.stringify({ lang: language, scenes: plan.scenes.map((s, i) => ({ text: s.screen, voice_text: s.voice, audio_b64: voices[i] || '' })) })
       });
+      const missing = (generated.total_scenes ?? plan.scenes.length) - (generated.voice_scenes ?? 0);
       const hook = plan.scenes[0].screen, postId = id();
       const tagLine = [...plan.hashtags.map(h => `#${h}`), tags('Pune')].join(' ');
       const post = {
         id: postId, audience: 'Instagram audience', area: 'Pune', format: 'reel', hook,
         script: `${plan.scenes.map((s, i) => `${i + 1}. ${s.screen}\n   🎙 ${s.voice}`).join('\n')}\n\nTrend used: ${plan.trend || 'none'}\nWhy it should work: ${plan.why}`,
         caption: `${plan.caption || hook}\n\n${CTA}\n${LINK}\n\n${tagLine}`,
-        mediaUrl: generated.mediaUrl, videoMode: generated.mode, status: 'draft', error: '', scheduledAt: new Date(Date.now() + DAY).toISOString()
+        mediaUrl: await persist(generated), videoMode: generated.mode, status: 'draft', error: '', scheduledAt: new Date(Date.now() + DAY).toISOString()
       };
       posts().push(post); save(); log('social_video_created', { postId, mode: post.videoMode });
-      Object.assign(job, { status: 'done', step: 'Done', post, warning: missing ? `${missing} of ${voices.length} voice lines could not be recorded (check GEMINI_API_KEY and TTS quota). Those scenes have music only.` : '' });
+      Object.assign(job, { status: 'done', step: 'Done', post, warning: missing ? `${missing} of ${plan.scenes.length} voice lines could not be recorded (voice service unreachable or quota used up). Those scenes have music only.` : '' });
     })().catch(error => Object.assign(job, { status: 'failed', error: error.message || 'Could not create the reel.' }));
     res.status(202).json({ jobId });
   });
