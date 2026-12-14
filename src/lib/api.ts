@@ -70,4 +70,5 @@ export const aiAnalysis = <T,>() => call<T>('/api/growth/ai-analysis', { method:
 export type SocialPost = { id: string; audience: string; area: string; format: 'reel' | 'image'; hook: string; script: string; caption: string; mediaUrl: string; scheduledAt: string; status: string; error: string };
 export const getSocial = () => call<{ connected: boolean; posts: SocialPost[] }>('/api/social');
 export const planSocial = () => call<{ ok: boolean }>('/api/social/plan', { method: 'POST' });
+export const trendSocial = () => call<{ ok: boolean }>('/api/social/trends', { method: 'POST' });
 export const saveSocial = (id: string, changes: Partial<SocialPost> & { approve?: boolean }) => call<{ post: SocialPost }>(`/api/social/${id}`, { method: 'PATCH', body: changes });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getSocial, planSocial, saveSocial, type SocialPost } from './lib/api';
+import { getSocial, planSocial, saveSocial, trendSocial, type SocialPost } from './lib/api';
 
 const local = (iso: string) => new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
@@ -14,6 +14,7 @@ function Card({ post, run }: { post: SocialPost; run: (fn: () => Promise<unknown
     <p className="muted">{post.format} for {post.audience}, {post.area}</p>
     {post.error && <div className="alert error">{post.error}</div>}
     {!locked && <>
+      {post.mediaUrl.includes('/media/') && <video controls preload="none" src={post.mediaUrl} style={{ width: 220, maxWidth: '100%', borderRadius: 12 }} />}
       <details><summary>Shooting script</summary><p style={{ whiteSpace: 'pre-line' }}>{post.script}</p></details>
       <div className="formGrid">
         <label className="span2">Caption<textarea rows={6} value={caption} onChange={e => setCaption(e.target.value)} /></label>
@@ -37,7 +38,7 @@ export default function Social() {
     setBusy(false);
   };
   return <>
-    <section className="panel"><div className="panelHead"><h3>Instagram agent</h3><button className="primary" disabled={busy} onClick={() => run(planSocial)}>{busy ? 'Working…' : 'Plan next 7 days'}</button></div>
+    <section className="panel"><div className="panelHead"><h3>Instagram agent</h3><button className="secondary" disabled={busy} onClick={() => run(trendSocial)}>Create 3 trend reels</button><button className="primary" disabled={busy} onClick={() => run(planSocial)}>{busy ? 'Working…' : 'Plan next 7 days'}</button></div>
       <p className="muted">{data?.connected ? 'Instagram connected. Approved posts publish automatically.' : 'Instagram is not connected. You can prepare drafts, but nothing will publish.'}</p></section>
     {error && <div className="alert error">{error}</div>}
     {data?.posts.slice().reverse().slice(0, 30).reverse().map(p => <Card key={p.id + p.status} post={p} run={run} />)}
