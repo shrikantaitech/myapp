@@ -66,7 +66,8 @@ export function renderReel(id, slides, voice) {
   const job = (async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slides-'));
     try {
-      const audio = await speak(lines.join('\n'));
+      // A spent voice quota must never block the video: fall back to a silent reel.
+      const audio = await speak(lines.join('\n')).catch(e => { console.warn(`Voiceover skipped: ${String(e.message).slice(0, 100)}`); return null; });
       const wav = audio?.subarray(0, 4).toString() === 'RIFF';
       // 24 kHz, 16-bit mono. Each slide gets time in proportion to what is spoken on it.
       const total = audio ? (audio.length - (wav ? 44 : 0)) / 48000 + 0.5 : slides.length * 3;
