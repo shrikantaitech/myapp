@@ -74,3 +74,25 @@ export const trendSocial = () => call<{ ok: boolean }>('/api/social/trends', { m
 export const avatarVideo = (script: string) => call<{ ok: boolean }>('/api/social/avatar', { body: { script } });
 export const refreshVideo = (id: string) => call<{ post: SocialPost }>(`/api/social/${id}/refresh`, { method: 'POST' });
 export const saveSocial = (id: string, changes: Partial<SocialPost> & { approve?: boolean }) => call<{ post: SocialPost }>(`/api/social/${id}`, { method: 'PATCH', body: changes });
+
+
+// Instagram Video Creator: authenticated requests stay behind the existing API.
+export const createTextVideo = (prompt: string, script: string, caption: string) =>
+  call<{ ok: boolean; post: SocialPost }>('/api/social/video/text', { body: { prompt, script, caption } });
+
+export const createImageVideo = async (file: File, caption: string) => {
+  const headers: Record<string, string> = { 'Content-Type': file.type || 'application/octet-stream' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/api/social/video/image?caption=${encodeURIComponent(caption)}`, {
+      method: 'POST', headers, body: file
+    });
+  } catch {
+    throw new Error('API connection failed. Check internet or Render service status.');
+  }
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401) { logout(); window.location.reload(); }
+  if (!response.ok) throw new Error(data.error || `Image video request failed (${response.status})`);
+  return data as { ok: boolean; post: SocialPost };
+};

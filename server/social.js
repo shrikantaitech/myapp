@@ -7,6 +7,25 @@ const DAY = 86400000, IST = 19800000;
 const IG = `https://${process.env.IG_ACCESS_TOKEN?.startsWith('IG') ? 'graph.instagram.com' : 'graph.facebook.com'}/v25.0`;
 const LINK = 'https://shrikantaitech.github.io/contact.html';
 const CTA = 'Free 30-minute enquiry audit: DM "AUDIT" or WhatsApp +91 7066100748';
+
+// Python Video Engine is a separate, self-hostable service. No paid video API is required.
+const VIDEO_ENGINE_URL = (process.env.VIDEO_ENGINE_URL || '').replace(/\/$/, '');
+const VIDEO_ENGINE_PUBLIC_URL = (process.env.VIDEO_ENGINE_PUBLIC_URL || '').replace(/\/$/, '');
+
+async function callVideoEngine(path, options = {}) {
+  if (!VIDEO_ENGINE_URL || !VIDEO_ENGINE_PUBLIC_URL) {
+    throw new Error('Configure VIDEO_ENGINE_URL and VIDEO_ENGINE_PUBLIC_URL on the server before creating videos.');
+  }
+  const response = await fetch(`${VIDEO_ENGINE_URL}${path}`, {
+    ...options,
+    signal: AbortSignal.timeout(10 * 60 * 1000)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || data.error || `Video engine failed (HTTP ${response.status}).`);
+  if (!data.filename) throw new Error('Video engine did not return an output file.');
+  return { ...data, mediaUrl: `${VIDEO_ENGINE_PUBLIC_URL}/media/${encodeURIComponent(data.filename)}` };
+}
+
 const TOPICS = [
   ['Dental clinics', 'missed patient calls and forgotten recalls', 'reel'],
   ['Laundry & dry cleaning', 'repeated "are my clothes ready?" calls', 'reel'],
@@ -87,6 +106,70 @@ export function registerSocial(app, { getDb, save, log, id }) {
 
   // A post interrupted mid-publish needs a manual check on Instagram.
   for (const p of posts()) if (p.status === 'publishing') { p.status = 'failed'; p.error = 'Interrupted. Check Instagram before approving again.'; }
+
+  // Create a text-scene promotional Reel using the self-hosted Python + FFmpeg engine.
+  app.post('/api/social/video/text', async (req, res) => {
+    const prompt = text(req.body?.prompt, 1200);
+    const script = text(req.body?.script, 3000);
+    const caption = text(req.body?.caption, 2000);
+    if (prompt.length < 5) return res.status(400).json({ error: 'Write a video idea or prompt first.' });
+    try {
+      const generated = await callVideoEngine('/api/video/text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, script })
+      });
+      const postId = id();
+      const hook = (script.split(/\r?\n/).find(Boolean) || prompt).slice(0, 100);
+      const post = {
+        id: postId, audience: 'Instagram audience', area: 'Pune', format: 'reel',
+        hook, script: script || prompt, caption: caption || `${hook}\n\n${CTA}\n${LINK}\n\n${tags('Pune')}`,
+        mediaUrl: generated.mediaUrl, videoMode: generated.mode || 'text_scene_video',
+        status: 'draft', error: '', scheduledAt: new Date(Date.now() + DAY).toISOString()
+      };
+      posts().push(post); save();
+      log('social_video_created', { postId, mode: post.videoMode });
+      res.status(201).json({ ok: true, post });
+    } catch (error) {
+      res.status(502).json({ error: error.message || 'Could not create the video.' });
+    }
+  });
+
+  // Image bytes are streamed through the authenticated Node API to the Python engine.
+  app.post('/api/social/video/image', async (req, res) => {
+    const mime = String(req.headers['content-type'] || '').toLowerCase();
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(mime)) {
+      return res.status(415).json({ error: 'Upload a JPG, PNG, or WebP image.' });
+    }
+    const chunks = []; let size = 0;
+    try {
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 8 * 1024 * 1024) return res.status(413).json({ error: 'Image must be 8 MB or smaller.' });
+        chunks.push(chunk);
+      }
+      if (!size) return res.status(400).json({ error: 'Choose an image first.' });
+      const generated = await callVideoEngine('/api/video/image', {
+        method: 'POST',
+        headers: { 'Content-Type': mime },
+        body: Buffer.concat(chunks)
+      });
+      const postId = id();
+      const caption = text(req.query?.caption, 2000);
+      const post = {
+        id: postId, audience: 'Instagram audience', area: 'Pune', format: 'reel',
+        hook: 'Image motion Reel', script: 'Created from an uploaded image using a cinematic pan/zoom motion effect.',
+        caption: caption || `${CTA}\n${LINK}\n\n${tags('Pune')}`,
+        mediaUrl: generated.mediaUrl, videoMode: generated.mode || 'image_motion_effect',
+        status: 'draft', error: '', scheduledAt: new Date(Date.now() + DAY).toISOString()
+      };
+      posts().push(post); save();
+      log('social_video_created', { postId, mode: post.videoMode });
+      res.status(201).json({ ok: true, post });
+    } catch (error) {
+      res.status(502).json({ error: error.message || 'Could not create the image video.' });
+    }
+  });
 
   app.get('/api/social', (_req, res) => res.json({ connected: connected(), posts: [...posts()].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt)) }));
 
