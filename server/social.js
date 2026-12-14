@@ -2,8 +2,8 @@
 import { askJson } from './llm.js';
 
 const DAY = 86400000, IST = 19800000;
-// Unified / Facebook login tokens use graph.facebook.com. Instagram login tokens use graph.instagram.com.
-const IG = `https://${process.env.IG_GRAPH_HOST || 'graph.facebook.com'}/v25.0`;
+// Instagram-user tokens start with "IG" and need graph.instagram.com; others use graph.facebook.com.
+const IG = `https://${process.env.IG_ACCESS_TOKEN?.startsWith('IG') ? 'graph.instagram.com' : 'graph.facebook.com'}/v25.0`;
 const LINK = 'https://shrikantaitech.github.io/contact.html';
 const CTA = 'Free 30-minute enquiry audit: DM "AUDIT" or WhatsApp +91 7066100748';
 const TOPICS = [
