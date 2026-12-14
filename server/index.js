@@ -78,7 +78,9 @@ if (supabaseEnabled) {
     }
     console.log('Supabase persistent storage connected.');
   } catch (error) {
-    console.error('Supabase unavailable; local JSON fallback is active:', error.message);
+    // Never continue with an empty store: the next save would overwrite the real data.
+    console.error('Supabase unavailable; refusing to start:', error.message);
+    process.exit(1);
   }
 }
 let remoteWriteQueue = Promise.resolve();
@@ -188,6 +190,7 @@ app.delete('/api/leads/:id', (req, res) => {
   const before = db.leads.length;
   db.leads = db.leads.filter(x => x.id !== req.params.id);
   if (before === db.leads.length) return res.status(404).json({ error: 'Lead not found.' });
+  db.followups = db.followups.filter(x => x.leadId !== req.params.id);
   save(); res.json({ ok: true });
 });
 
@@ -587,7 +590,8 @@ app.post('/automate', auth, async (req, res) => {
 
 app.use((err, _req, res, _next) => {
   console.error(err.message);
-  res.status(403).json({ error: 'Request blocked by security policy.' });
+  const status = err.message === 'Origin not allowed' ? 403 : err.status || 500;
+  res.status(status).json({ error: status === 403 ? 'Request blocked by security policy.' : status < 500 ? 'Invalid request.' : 'Server error. Please retry.' });
 });
 app.listen(PORT, () => {
   console.log(`ShrikantAI Growth OS API listening on ${PORT}; data directory: ${DATA_DIR}`);

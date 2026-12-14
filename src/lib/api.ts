@@ -19,6 +19,7 @@ async function call<T>(path: string, options: { method?: string; body?: unknown;
     response = await fetch(`${BASE}${path}`, { method: options.method || (options.body ? 'POST' : 'GET'), headers, ...(options.body ? { body: JSON.stringify(options.body) } : {}) });
   } catch { throw new Error('API connection failed. Check internet or Render service status.'); }
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && options.auth !== false) { logout(); window.location.reload(); }
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
   return data as T;
 }
