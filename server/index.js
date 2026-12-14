@@ -10,6 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import { rankLeads } from './ml.js';
 import { registerGrowth } from './growth.js';
+import { registerSocial } from './social.js';
 import { verifyBusiness, qualify } from './verify.js';
 import { aiConfigured } from './llm.js';
 import { serpBusinesses } from './serp.js';
@@ -141,6 +142,7 @@ app.get('/api/bootstrap', (_req, res) => {
 });
 
 registerGrowth(app, () => db);
+registerSocial(app, { getDb: () => db, save, log, id });
 app.get('/api/insights', (_req, res) => res.json(rankLeads(db)));
 
 app.get('/api/leads', (req, res) => {
