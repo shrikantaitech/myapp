@@ -36,7 +36,7 @@ WORK_DIR = Path(os.getenv("VIDEO_WORK_DIR", str(APP_DIR / "work"))).resolve()
 WIDTH = int(os.getenv("VIDEO_WIDTH", "720"))
 HEIGHT = WIDTH * 16 // 9
 W, H = WIDTH, HEIGHT
-FPS = 30
+FPS = int(os.getenv("VIDEO_FPS", "30"))
 FFMPEG = os.getenv("FFMPEG_BINARY", "ffmpeg")
 PRESET = os.getenv("VIDEO_PRESET", "veryfast")
 RENDER_TIMEOUT = int(os.getenv("VIDEO_TIMEOUT", "240"))
@@ -926,8 +926,7 @@ def health():
     }
 
 
-@app.post("/api/video/text")
-def text_video(payload: TextVideoRequest):
+def run_text(payload: TextVideoRequest):
     lines = split_lines(payload.prompt, payload.script)
     if not lines:
         raise HTTPException(status_code=400, detail="Add at least one scene or prompt.")
@@ -950,8 +949,12 @@ def text_video(payload: TextVideoRequest):
             "duration": round(duration, 1), "ai_motion_generated": False}
 
 
-@app.post("/api/video/voiced")
-def voiced_video(payload: VoicedRequest):
+@app.post("/api/video/text")
+def text_video(payload: TextVideoRequest):
+    return run_text(payload)
+
+
+def run_voiced(payload: VoicedRequest):
     """Reel with a human voice-over: scene length and word pop-ins follow the speech."""
     lines = [sc.text.strip() for sc in payload.scenes]
     voices = []
@@ -978,6 +981,51 @@ def voiced_video(payload: VoicedRequest):
             "duration": round(duration, 1), "voice_scenes": sum(v is not None for v in voices),
             "total_scenes": len(voices),
             "ai_motion_generated": False}
+
+
+@app.post("/api/video/voiced")
+def voiced_video(payload: VoicedRequest):
+    return run_voiced(payload)
+
+
+# Async jobs: a render takes longer than the ~100 s a hosting proxy waits, so the client starts a job and polls it.
+JOBS = {}
+
+
+def _start_job(fn, payload):
+    job_id = uuid.uuid4().hex
+    JOBS[job_id] = {"status": "working", "at": time.time()}
+    for k in [k for k, v in JOBS.items() if time.time() - v["at"] > 3600]:
+        JOBS.pop(k, None)
+
+    def work():
+        try:
+            JOBS[job_id].update(status="done", result=fn(payload))
+        except HTTPException as exc:
+            JOBS[job_id].update(status="failed", error=str(exc.detail))
+        except Exception as exc:  # noqa: BLE001
+            JOBS[job_id].update(status="failed", error=f"Render failed: {exc}")
+
+    threading.Thread(target=work, daemon=True).start()
+    return {"jobId": job_id}
+
+
+@app.post("/api/video/voiced/async")
+def voiced_async(payload: VoicedRequest):
+    return _start_job(run_voiced, payload)
+
+
+@app.post("/api/video/text/async")
+def text_async(payload: TextVideoRequest):
+    return _start_job(run_text, payload)
+
+
+@app.get("/api/video/job/{job_id}")
+def job_status(job_id: str):
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found (the video engine restarted). Start again.")
+    return job
 
 
 @app.post("/api/video/image")

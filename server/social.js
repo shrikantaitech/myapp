@@ -14,16 +14,40 @@ const CTA = 'Free 30-minute enquiry audit: DM "AUDIT" or WhatsApp +91 7066100748
 const VIDEO_ENGINE_URL = (process.env.VIDEO_ENGINE_URL || '').replace(/\/$/, '');
 const VIDEO_ENGINE_PUBLIC_URL = (process.env.VIDEO_ENGINE_PUBLIC_URL || '').replace(/\/$/, '');
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function engineFetch(path, options = {}, tries = 4) {
+  // A sleeping free-tier engine answers 502/503 for up to a minute while it wakes up, so retry.
+  for (let i = 0; ; i++) {
+    try {
+      const response = await fetch(`${VIDEO_ENGINE_URL}${path}`, { ...options, signal: AbortSignal.timeout(60000) });
+      if ([502, 503, 504].includes(response.status) && i < tries) { await sleep(15000); continue; }
+      return response;
+    } catch (error) { if (i >= tries) throw new Error(`Video engine unreachable: ${error.message}`); await sleep(15000); }
+  }
+}
+
 async function callVideoEngine(path, options = {}) {
   if (!VIDEO_ENGINE_URL || !VIDEO_ENGINE_PUBLIC_URL) {
     throw new Error('Configure VIDEO_ENGINE_URL and VIDEO_ENGINE_PUBLIC_URL on the server before creating videos.');
   }
-  const response = await fetch(`${VIDEO_ENGINE_URL}${path}`, {
-    ...options,
-    signal: AbortSignal.timeout(10 * 60 * 1000)
-  });
-  const data = await response.json().catch(() => ({}));
+  // Text and voiced reels render as background jobs on the engine and are polled here (no long request to time out).
+  const asyncJob = /^\/api\/video\/(text|voiced)$/.test(path);
+  const response = await engineFetch(asyncJob ? `${path}/async` : path, options);
+  let data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.detail || data.error || `Video engine failed (HTTP ${response.status}).`);
+  if (asyncJob) {
+    const jobId = data.jobId; let misses = 0;
+    for (let i = 0; i < 200; i++) {
+      await sleep(3000);
+      const r = await engineFetch(`/api/video/job/${jobId}`).catch(() => null);
+      const j = r ? await r.json().catch(() => ({})) : {};
+      if (!r?.ok) { if (r?.status === 404 || ++misses > 10) throw new Error(j.detail || 'Video engine restarted while rendering. Try again.'); continue; }
+      misses = 0;
+      if (j.status === 'failed') throw new Error(j.error || 'Video render failed.');
+      if (j.status === 'done') { data = j.result; break; }
+    }
+    if (!data.filename) throw new Error('Video render took too long. Try again.');
+  }
   if (!data.filename) throw new Error('Video engine did not return an output file.');
   return { ...data, mediaUrl: `${VIDEO_ENGINE_PUBLIC_URL}/media/${encodeURIComponent(data.filename)}` };
 }
