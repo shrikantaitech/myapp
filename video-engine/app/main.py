@@ -992,6 +992,25 @@ def voiced_video(payload: VoicedRequest):
 JOBS = {}
 
 
+def _container_memory_mb():
+    """Memory the whole container uses (what the host's out-of-memory limit counts), or None if unreadable."""
+    for path in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+        try:
+            return int(Path(path).read_text().strip()) / 1048576
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _log_memory(job_id, done):
+    """Prints memory use every 5 s while a render runs, so the host's logs show where it climbs before a crash."""
+    t0 = time.monotonic()
+    while not done.wait(5):
+        mb = _container_memory_mb()
+        if mb is not None:
+            print(f"[mem] job {job_id[:8]} +{int(time.monotonic() - t0)}s container={mb:.0f}MB", flush=True)
+
+
 def _start_job(fn, payload):
     job_id = uuid.uuid4().hex
     JOBS[job_id] = {"status": "working", "at": time.time()}
@@ -999,12 +1018,16 @@ def _start_job(fn, payload):
         JOBS.pop(k, None)
 
     def work():
+        done = threading.Event()
+        threading.Thread(target=_log_memory, args=(job_id, done), daemon=True).start()
         try:
             JOBS[job_id].update(status="done", result=fn(payload))
         except HTTPException as exc:
             JOBS[job_id].update(status="failed", error=str(exc.detail))
         except Exception as exc:  # noqa: BLE001
             JOBS[job_id].update(status="failed", error=f"Render failed: {exc}")
+        finally:
+            done.set()
 
     threading.Thread(target=work, daemon=True).start()
     return {"jobId": job_id}
