@@ -7,7 +7,7 @@
 - **Token refresh.** Instagram-login tokens (`IG...`) refresh weekly and the new token is stored; a changed `IG_ACCESS_TOKEN` env value always wins.
 - **Validation.** Caption max 2,200 characters and 30 hashtags are checked on approve. Hashtags are capped at 5 (Instagram now favours a few focused tags).
 - **Housekeeping.** Old drafts/failed posts (60 days) and old published posts (180 days) are pruned so the Supabase JSON document stays small. Drafts can be deleted.
-- **UI.** Metrics on published posts, a "What is working" panel, quota/token/auto-reply status, caption counter, Delete and Retry buttons.
+- **Redesigned page.** A "next 7 days" strip at the top shows what is scheduled each day (tap a slot to open it). Three tabs: **Create** (three reel modes with a live phone preview and idea suggestions), **Queue** (filters, phone-frame cards, inline editor, Retry and Delete) and **Results** (bar charts by audience and format, best hooks). Reach, saves and shares show on live posts, and the header shows quota, token and auto-reply status. Styles are in `src/Social.css`, scoped to the page so the rest of the app is unchanged.
 
 ## Setup for auto-reply
 1. In your Meta app add the Instagram product, subscribe to `messages` and `comments`.
