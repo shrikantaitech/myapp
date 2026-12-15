@@ -33,21 +33,30 @@ async function callVideoEngine(path, options = {}) {
   }
   // Text and voiced reels render as background jobs on the engine and are polled here (no long request to time out).
   const asyncJob = /^\/api\/video\/(text|voiced)$/.test(path);
-  const response = await engineFetch(asyncJob ? `${path}/async` : path, options);
-  let data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.detail || data.error || `Video engine failed (HTTP ${response.status}).`);
-  if (asyncJob) {
-    const jobId = data.jobId; let misses = 0;
+  let data = {};
+  // The engine keeps jobs in memory, so a restart (free-tier hosts recycle often) loses the job.
+  // When that happens, wake the engine and submit the same render again, up to 2 extra times.
+  for (let attempt = 0; ; attempt++) {
+    const response = await engineFetch(asyncJob ? `${path}/async` : path, options);
+    data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || data.error || `Video engine failed (HTTP ${response.status}).`);
+    if (!asyncJob) break;
+    const jobId = data.jobId; let misses = 0, lost = false; data = {};
     for (let i = 0; i < 200; i++) {
       await sleep(3000);
       const r = await engineFetch(`/api/video/job/${jobId}`).catch(() => null);
       const j = r ? await r.json().catch(() => ({})) : {};
-      if (!r?.ok) { if (r?.status === 404 || ++misses > 10) throw new Error(j.detail || 'Video engine restarted while rendering. Try again.'); continue; }
+      if (!r?.ok) { if (r?.status === 404 || ++misses > 10) { lost = true; break; } continue; }
       misses = 0;
       if (j.status === 'failed') throw new Error(j.error || 'Video render failed.');
       if (j.status === 'done') { data = j.result; break; }
     }
+    if (lost) {
+      if (attempt < 2) { console.warn(`Video engine lost the render job (restart). Resubmitting, attempt ${attempt + 2}.`); continue; }
+      throw new Error('The video engine keeps restarting (it may be running out of memory or sleeping). Check its logs on the host, then try again.');
+    }
     if (!data.filename) throw new Error('Video render took too long. Try again.');
+    break;
   }
   if (!data.filename) throw new Error('Video engine did not return an output file.');
   return { ...data, mediaUrl: `${VIDEO_ENGINE_PUBLIC_URL}/media/${encodeURIComponent(data.filename)}` };

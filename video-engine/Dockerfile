@@ -25,6 +25,13 @@ COPY fonts ./fonts
 ENV VIDEO_OUTPUT_DIR=/var/data/output
 ENV VIDEO_WORK_DIR=/tmp/video-work
 
+# Lighter defaults for small/free hosts (512 MB RAM, shared CPU): ~55% less work per render.
+# Override any of these in the host's environment settings if you move to a bigger instance.
+ENV VIDEO_WIDTH=540
+ENV VIDEO_FPS=24
+ENV VIDEO_PRESET=ultrafast
+ENV VIDEO_TIMEOUT=420
+
 RUN mkdir -p /var/data/output /tmp/video-work
 
 # Default port
