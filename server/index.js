@@ -38,7 +38,8 @@ app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({ origin: (origin, cb) => (!origin || allowedOrigins.has(origin) ? cb(null, true) : cb(new Error('Origin not allowed'))) }));
-app.use(express.json({ limit: '80kb' }));
+// rawBody is kept so the Instagram webhook signature can be verified.
+app.use(express.json({ limit: '80kb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 app.use(rateLimit({ windowMs: 60_000, limit: 90, standardHeaders: 'draft-7', legacyHeaders: false }));
 
 fs.mkdirSync(DATA_DIR, { recursive: true });

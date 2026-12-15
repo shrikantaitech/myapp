@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   getSocial, planSocial, saveSocial, trendSocial,
-  createTextVideo, createImageVideo, startAutoReel, autoReelStatus, type SocialPost
+  createTextVideo, createImageVideo, startAutoReel, autoReelStatus, syncSocial, deleteSocial, retrySocial,
+  type SocialPost, type SocialData
 } from './lib/api';
 
 const local = (iso: string) => new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -15,22 +16,27 @@ function Card({ post, run }: { post: SocialPost; run: (fn: () => Promise<unknown
   return <section className="panel">
     <div className="panelHead"><h3>{post.hook}</h3><span className={`status ${post.status === 'published' || post.status === 'approved' ? 'won' : post.status === 'failed' ? 'lost' : ''}`}>{post.status}</span></div>
     <p className="muted">{post.format} for {post.audience}, {post.area}</p>
-    {post.error && <div className="alert error">{post.error}</div>}
+    {post.error && <div className={post.status === 'approved' ? 'alert' : 'alert error'}>{post.error}</div>}
+    {post.status === 'published' && <p className="muted">
+      {post.publishedAt && `Published ${new Date(post.publishedAt).toLocaleString()}. `}
+      {post.metrics ? `Reach ${post.metrics.reach ?? 0} · Saves ${post.metrics.saved ?? 0} · Shares ${post.metrics.shares ?? 0} · Likes ${post.metrics.likes ?? 0} · Comments ${post.metrics.comments ?? 0}` : 'Results appear about an hour after publishing.'}
+    </p>}
+    {post.status === 'failed' && !post.igId && /^https:\/\//.test(post.mediaUrl) && <div className="inlineActions"><button className="secondary" onClick={() => run(() => retrySocial(post.id))}>Retry now</button></div>}
     {!locked && <>
       {post.mediaUrl && <video controls preload="metadata" src={mediaUrl || post.mediaUrl} style={{ width: 240, maxWidth: '100%', borderRadius: 12, background: '#111' }} />}
       <details><summary>Shooting script</summary><p style={{ whiteSpace: 'pre-line' }}>{post.script}</p></details>
       <div className="formGrid">
-        <label className="span2">Caption<textarea rows={6} value={caption} onChange={e => setCaption(e.target.value)} /></label>
+        <label className="span2">Caption <span className="muted">({caption.length}/2200)</span><textarea rows={6} value={caption} onChange={e => setCaption(e.target.value)} /></label>
         <label>Video link (MP4, 9:16)<input type="url" value={mediaUrl} placeholder="https://" onChange={e => setMediaUrl(e.target.value)} /></label>
         <label>Publish at<input type="datetime-local" value={when} onChange={e => setWhen(e.target.value)} /></label>
       </div>
-      <div className="inlineActions"><button className="secondary" onClick={() => save(false)}>Save draft</button><button className="primary" onClick={() => save(true)}>Approve and schedule</button></div>
+      <div className="inlineActions"><button className="secondary" onClick={() => save(false)}>Save draft</button><button className="primary" onClick={() => save(true)}>Approve and schedule</button><button className="secondary" onClick={() => { if (window.confirm('Delete this draft?')) run(() => deleteSocial(post.id)); }}>Delete</button></div>
     </>}
   </section>;
 }
 
 export default function Social() {
-  const [data, setData] = useState<{ connected: boolean; posts: SocialPost[] } | null>(null);
+  const [data, setData] = useState<SocialData | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [prompt, setPrompt] = useState('');
@@ -92,7 +98,20 @@ export default function Social() {
         <button className="primary" disabled={busy} onClick={() => run(planSocial)}>{busy ? 'Working…' : 'Plan next 7 days'}</button>
       </div>
       <p className="muted">{data?.connected ? 'Instagram connected. Approved posts publish automatically.' : 'Instagram is not connected. You can prepare drafts, but nothing will publish.'}</p>
+      {data?.connected && <p className="muted">
+        {data.account.quota ? `Publishing quota used: ${data.account.quota.used}/${data.account.quota.total} in 24h. ` : ''}
+        {data.account.tokenExpiresAt ? `Access token valid until ${new Date(data.account.tokenExpiresAt).toLocaleDateString()}. ` : ''}
+        {data.account.autoReply ? 'AUDIT auto-reply is on (DMs and comments).' : 'AUDIT auto-reply is off. Set IG_APP_SECRET and IG_VERIFY_TOKEN, then add the webhook in Meta.'}
+      </p>}
     </section>
+
+    {data && data.summary.sample > 0 && <section className="panel">
+      <div className="panelHead"><h3>What is working</h3><button className="secondary" disabled={busy} onClick={() => run(syncSocial)}>Refresh results</button></div>
+      <p className="muted">{data.summary.sample} published posts measured · total reach {data.summary.totalReach}{data.account.lastSyncAt ? ` · updated ${new Date(data.account.lastSyncAt).toLocaleString()}` : ''}. The next 7-day plan leans toward what earned the most saves, shares and comments per reach.</p>
+      <p><strong>Best hooks:</strong> {data.summary.best.map(b => `${b.hook} (${b.score})`).join(' · ')}</p>
+      {data.summary.byAudience.length > 1 && <p><strong>By audience:</strong> {data.summary.byAudience.map(a => `${a.name} ${a.avgScore}`).join(' · ')}</p>}
+      <p className="muted">Score = (saves×3 + shares×4 + comments×2 + likes) per 1,000 accounts reached.</p>
+    </section>}
 
     {error && <div className="alert error">{error}</div>}
 

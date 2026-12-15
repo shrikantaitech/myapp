@@ -67,8 +67,15 @@ export const getInsights = () => call<Insights>('/api/insights');
 export const growthGet = <T,>(path: string) => call<T>(`/api/growth/${path}`);
 export const aiAnalysis = <T,>() => call<T>('/api/growth/ai-analysis', { method: 'POST' });
 
-export type SocialPost = { id: string; audience: string; area: string; format: 'reel' | 'image'; hook: string; script: string; caption: string; mediaUrl: string; scheduledAt: string; status: string; error: string; heygenId?: string };
-export const getSocial = () => call<{ connected: boolean; posts: SocialPost[] }>('/api/social');
+export type PostMetrics = { reach?: number; views?: number; saved?: number; shares?: number; likes?: number; comments?: number; at?: string };
+export type SocialPost = { id: string; audience: string; area: string; format: 'reel' | 'image'; hook: string; script: string; caption: string; mediaUrl: string; scheduledAt: string; status: string; error: string; heygenId?: string; igId?: string; attempts?: number; retryAt?: string; publishedAt?: string; metrics?: PostMetrics };
+export type SocialSummary = { sample: number; totalReach: number; best: { id: string; hook: string; score: number; reach: number }[]; worst: { id: string; hook: string; score: number }[]; byAudience: { name: string; posts: number; avgScore: number }[]; byFormat: { name: string; posts: number; avgScore: number }[] };
+export type SocialAccount = { quota: { used: number; total: number } | null; lastSyncAt: string; tokenExpiresAt: string; autoReply: boolean };
+export type SocialData = { connected: boolean; posts: SocialPost[]; summary: SocialSummary; account: SocialAccount };
+export const getSocial = () => call<SocialData>('/api/social');
+export const syncSocial = () => call<{ ok: boolean; updated: number }>('/api/social/sync', { method: 'POST' });
+export const deleteSocial = (id: string) => call<{ ok: boolean }>(`/api/social/${id}`, { method: 'DELETE' });
+export const retrySocial = (id: string) => call<{ post: SocialPost }>(`/api/social/${id}/retry`, { method: 'POST' });
 export const planSocial = () => call<{ ok: boolean }>('/api/social/plan', { method: 'POST' });
 export const trendSocial = () => call<{ ok: boolean }>('/api/social/trends', { method: 'POST' });
 export const avatarVideo = (script: string) => call<{ ok: boolean }>('/api/social/avatar', { body: { script } });
