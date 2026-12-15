@@ -1,7 +1,7 @@
 // AI-free reel planner: proven hook-first structure written by hand (no LLM, no API key, no quota).
 // Structure: 1 hook -> 2 relatable moment -> 3 cost of ignoring -> 4 fix -> 5 outcome -> 6 CTA (DM AUDIT).
 // Each scene is [on-screen text (max 7 words), spoken line (one short sentence)].
-const CTA = {
+export const CTA = {
   mr: ['DM करा: AUDIT', 'फ्री एन्क्वायरी ऑडिटसाठी आत्ताच DM करा, AUDIT लिहा.'],
   hi: ['DM करें: AUDIT', 'फ्री एन्क्वायरी ऑडिट के लिए अभी DM करें, AUDIT लिखें।'],
   en: ['DM the word: AUDIT', 'For a free enquiry audit, DM us the word AUDIT today.']

@@ -3,7 +3,8 @@ import { askJson } from './llm.js';
 import { trendingHeadlines, renderReel } from './reel.js';
 import { planReel, voiceScenes } from './autoreel.js';
 import { planTemplate } from './templates.js';
-import { DAY as _D, isTransient, captionProblem, capTags, summarize, learnedHint, pickTopics, fetchInsights, verifySignature, handleWebhook } from './igagent.js';
+import { DAY as _D, isTransient, captionProblem, capTags, summarize, learnedHint, pickTopics, fetchInsights, verifySignature, handleWebhook, score } from './igagent.js';
+import { planMonthContent, monthKeyOf } from './monthplan.js';
 
 const DAY = _D, IST = 19800000;
 // Instagram-user tokens start with "IG" and need graph.instagram.com; others use graph.facebook.com.
@@ -241,6 +242,8 @@ export function registerSocial(app, { getDb, save, log, id }) {
   let maintenanceAt = 0;
   async function tick() {
     await publishDue();
+    void autoPlanMonth().catch(error => console.warn(`Monthly plan: ${error.message}`)); // on the 1st of the month
+    void renderNext().catch(error => console.warn(`Monthly render: ${error.message}`)); // one video at a time
     if (!connected() || Date.now() - maintenanceAt < 3600000) return;
     maintenanceAt = Date.now();
     try {
@@ -254,6 +257,9 @@ export function registerSocial(app, { getDb, save, log, id }) {
 
   // A post interrupted mid-publish needs a manual check on Instagram.
   for (const p of posts()) if (p.status === 'publishing') { p.status = 'failed'; p.error = 'Interrupted. Check Instagram before approving again.'; }
+  // A video or a plan interrupted by a restart starts again.
+  for (const p of posts()) if (p.renderState === 'rendering') p.renderState = 'pending';
+  if (meta().month?.status === 'planning') meta().month.key = '';
 
   // Create a text-scene promotional Reel using the self-hosted Python + FFmpeg engine.
   app.post('/api/social/video/text', async (req, res) => {
@@ -324,7 +330,7 @@ export function registerSocial(app, { getDb, save, log, id }) {
   app.post('/api/social/video/auto', (req, res) => {
     const idea = text(req.body?.idea, 600), language = ['mr', 'hi', 'en'].includes(req.body?.language) ? req.body.language : 'mr';
     if (idea.length < 5) return res.status(400).json({ error: 'Write your video idea first.' });
-    if ([...autoJobs.values()].some(j => j.status === 'working')) return res.status(409).json({ error: 'A reel is already being created. Wait for it to finish.' });
+    if (rendering || [...autoJobs.values()].some(j => j.status === 'working')) return res.status(409).json({ error: 'A reel is already being created. Wait for it to finish.' });
     for (const [k, j] of autoJobs) if (Date.now() - j.at > 3600000) autoJobs.delete(k);
     const jobId = id(), job = { status: 'working', step: 'Reading today\'s trends and writing the script…', at: Date.now() };
     autoJobs.set(jobId, job);
@@ -358,6 +364,152 @@ export function registerSocial(app, { getDb, save, log, id }) {
     if (!job) return res.status(404).json({ error: 'Job not found. Start again.' });
     res.json({ status: job.status, step: job.step, error: job.error || '', warning: job.warning || '', post: job.post || null });
   });
+
+  // ---------- Monthly calendar ----------
+  // On the 1st the agent plans a month of sales-focused reels (MONTH_POSTS, default 20) and renders their videos one at a time.
+  // The owner reviews once and approves the whole month in one tap; approved posts then publish by themselves.
+  const MONTH_POSTS = Math.min(31, Math.max(1, Number(env.MONTH_POSTS) || 20));
+  const durable = url => /\/storage\/v1\/object\/public\/reels\//.test(url || '');
+  const approvable = p => /^https:\/\//.test(p.mediaUrl || '') && !captionProblem(p.caption);
+  const monthState = () => (meta().month ||= {});
+  let planningMonth = false, rendering = false;
+
+  // A slot that has already passed, or that another post uses, moves to the next free day.
+  function approvePost(p) {
+    const taken = new Set(posts().filter(q => q !== p && ['draft', 'approved', 'publishing'].includes(q.status)).map(q => q.scheduledAt));
+    let t = Date.parse(p.scheduledAt);
+    while (t <= Date.now() + 10 * 60000 || taken.has(new Date(t).toISOString())) t += DAY;
+    Object.assign(p, { scheduledAt: new Date(t).toISOString(), status: 'approved', error: '', approveWhenReady: false, attempts: 0, retryAt: '' });
+  }
+
+  async function renderPlanned(post) {
+    const lang = post.language || 'mr', noVoice = env.REEL_VOICE === 'off';
+    const voices = await voiceScenes(post.scenes, lang);
+    const generated = await callVideoEngine('/api/video/voiced', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lang, scenes: post.scenes.map((s, i) => ({ text: s.screen, voice_text: noVoice ? '' : s.voice, audio_b64: voices[i] || '' })) })
+    });
+    const url = await persist(generated);
+    // The engine's disk is wiped when it restarts. When storage is set up, a video that is not saved there would not survive until its post date.
+    if (env.SUPABASE_URL && !durable(url)) throw new Error('The video could not be saved to storage.');
+    post.mediaUrl = url; post.videoMode = generated.mode;
+  }
+
+  async function renderNext() {
+    if (rendering || [...autoJobs.values()].some(j => j.status === 'working')) return;
+    const post = posts().filter(p => p.renderState === 'pending' && p.status === 'draft' && (p.renderAfter || 0) <= Date.now())
+      .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt))[0];
+    if (!post) return;
+    rendering = true; post.renderState = 'rendering'; save();
+    try {
+      await renderPlanned(post);
+      post.renderState = 'ready'; post.error = ''; post.renderAfter = 0;
+      if (post.approveWhenReady && approvable(post)) approvePost(post);
+    } catch (error) {
+      post.renderAttempts = (post.renderAttempts || 0) + 1;
+      post.renderState = post.renderAttempts >= 3 ? 'failed' : 'pending';
+      post.renderAfter = Date.now() + 10 * 60000; // after a failure, move on and try this one again later
+      post.error = `Video not ready: ${String(error.message || error)}`.slice(0, 300);
+      log('social_month_render_failed', { postId: post.id, attempt: post.renderAttempts });
+    } finally { rendering = false; save(); }
+    setTimeout(() => void renderNext().catch(() => {}), 1000).unref();
+  }
+
+  async function startMonthPlan({ language = 'mr', replace = false } = {}) {
+    const conflict = message => Object.assign(new Error(message), { status: 409 });
+    if (planningMonth) throw conflict('The calendar is already being planned.');
+    const now = Date.now(), key = monthKeyOf(now);
+    if (posts().some(p => p.monthKey === key) && !replace) throw conflict('This month already has a calendar. Review it in the Queue.');
+    planningMonth = true;
+    Object.assign(monthState(), { key, status: 'planning', language, startedAt: nowIso(), error: '' }); save();
+    (async () => {
+      try {
+        if (replace) { getDb().social = posts().filter(p => !(p.monthKey === key && ['draft', 'failed'].includes(p.status))); }
+        const recent = posts().slice(-40).map(p => p.hook).filter(Boolean);
+        const { slots, ai } = await planMonthContent({ key, language, count: MONTH_POSTS, now, hint: learnedHint(posts()), recentHooks: recent });
+        if (!slots.length) throw new Error('No weekdays are left in this month. The calendar will be planned on the 1st of next month.');
+        for (const s of slots) {
+          const sc = s.plan.scenes;
+          posts().push({
+            id: id(), monthKey: key, pillar: s.pillar, audience: s.industry.label, area: 'Pune', format: 'reel', language, source: s.source,
+            hook: sc[0].screen, scenes: sc,
+            script: `${sc.map((x, i) => `${i + 1}. ${x.screen}\n   🎙 ${x.voice}`).join('\n')}\n\nPillar: ${s.pillar} (${s.industry.label})`,
+            caption: `${s.plan.caption || sc[0].screen}\n\n${CTA}\n${LINK}\n\n${tagLine(s.plan.hashtags.map(h => `#${h}`).join(' '), tags('Pune'))}`,
+            mediaUrl: '', renderState: 'pending', status: 'draft', error: '', scheduledAt: s.scheduledAt
+          });
+        }
+        Object.assign(monthState(), { status: 'planned', aiScripts: ai }); save();
+        log('social_month_planned', { key, posts: slots.length, aiScripts: ai });
+        void renderNext().catch(() => {});
+      } catch (error) {
+        Object.assign(monthState(), { status: 'failed', error: String(error.message || error).slice(0, 300) }); save();
+        console.warn(`Month plan failed: ${error.message}`);
+      } finally { planningMonth = false; }
+    })();
+  }
+
+  // Plans the calendar by itself on the 1st. If the server was asleep that day, it catches up until the 5th.
+  async function autoPlanMonth() {
+    if (env.MONTHLY_AUTOPLAN === 'off' || planningMonth) return;
+    const key = monthKeyOf(Date.now());
+    if (new Date(Date.now() + IST).getUTCDate() > 5 || monthState().key === key || posts().some(p => p.monthKey === key)) return;
+    await startMonthPlan({ language: env.MONTHLY_LANGUAGE || 'mr' }).catch(() => {});
+  }
+
+  function monthSummary(key) {
+    const m = monthState(), mine = posts().filter(p => p.monthKey === key);
+    const n = f => mine.filter(f).length;
+    const live = mine.filter(p => p.status === 'published');
+    const sum = f => live.reduce((t, p) => t + (Number(p.metrics?.[f]) || 0), 0);
+    const pillars = {};
+    for (const p of live) { const s = p.metrics ? score(p.metrics) : null; if (s !== null) { const x = (pillars[p.pillar] ||= { pillar: p.pillar, posts: 0, total: 0 }); x.posts++; x.total += s; } }
+    const pending = n(p => p.renderState === 'pending' || p.renderState === 'rendering');
+    const status = key === m.key && planningMonth ? 'planning' : !mine.length ? (key === m.key && m.status === 'failed' ? 'failed' : 'none') : pending ? 'rendering' : 'ready';
+    return {
+      key, status, error: key === m.key ? m.error || '' : '', language: m.language || 'mr', autoPlan: env.MONTHLY_AUTOPLAN !== 'off', perMonth: MONTH_POSTS,
+      total: mine.length, ready: n(p => p.renderState === 'ready'), rendering: pending, renderFailed: n(p => p.renderState === 'failed'),
+      drafts: n(p => p.status === 'draft'), approved: n(p => p.status === 'approved' || p.status === 'publishing'), published: live.length, failed: n(p => p.status === 'failed'),
+      warning: !env.SUPABASE_URL && mine.length ? 'Videos are kept only on the video engine, which loses its files when it restarts. Set SUPABASE_URL so each video is saved before its post date.' : '',
+      results: {
+        published: live.length, reach: sum('reach'), saves: sum('saved'), shares: sum('shares'), comments: sum('comments'), likes: sum('likes'),
+        enquiries: (getDb().leads || []).filter(l => String(l.createdAt || '').startsWith(key) && /^Instagram/.test(l.name || '')).length,
+        best: live.filter(p => p.metrics).map(p => ({ hook: p.hook, reach: Number(p.metrics.reach) || 0, score: score(p.metrics) || 0 })).sort((a, b) => b.score - a.score).slice(0, 3),
+        byPillar: Object.values(pillars).map(x => ({ pillar: x.pillar, posts: x.posts, avgScore: Math.round(x.total / x.posts) })).sort((a, b) => b.avgScore - a.avgScore)
+      }
+    };
+  }
+
+  app.get('/api/social/month', (req, res) => res.json(monthSummary(/^\d{4}-\d{2}$/.test(String(req.query.key || '')) ? String(req.query.key) : monthKeyOf(Date.now()))));
+  app.post('/api/social/month/plan', (req, res) => {
+    const language = ['mr', 'hi', 'en'].includes(req.body?.language) ? req.body.language : 'mr';
+    startMonthPlan({ language, replace: Boolean(req.body?.replace) }).then(() => res.status(202).json({ ok: true }), e => res.status(e.status || 500).json({ error: e.message }));
+  });
+  // One tap approves the month. Videos still being made are approved as soon as they are ready.
+  app.post('/api/social/month/approve', (_req, res) => {
+    const key = monthKeyOf(Date.now());
+    let approved = 0, waiting = 0, skipped = 0;
+    for (const p of posts().filter(p => p.monthKey === key && p.status === 'draft')) {
+      if (p.renderState === 'pending' || p.renderState === 'rendering') { p.approveWhenReady = true; waiting++; }
+      else if (p.renderState === 'ready' && approvable(p)) { approvePost(p); approved++; }
+      else skipped++;
+    }
+    save(); log('social_month_approved', { key, approved, waiting, skipped });
+    res.json({ approved, waiting, skipped, connected: connected() });
+  });
+  app.post('/api/social/month/retry', (_req, res) => {
+    const key = monthKeyOf(Date.now());
+    const failed = posts().filter(p => p.monthKey === key && p.status === 'draft' && (p.renderState === 'failed' || (p.renderState === 'pending' && p.renderAfter)));
+    for (const p of failed) Object.assign(p, { renderState: 'pending', renderAttempts: 0, renderAfter: 0, error: '' });
+    save(); void renderNext().catch(() => {}); res.json({ retried: failed.length });
+  });
+
+  // The free host stops the API after 15 quiet minutes, and a stopped API cannot publish. While posts are waiting or videos are being made, it pings itself.
+  const selfUrl = String(env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
+  if (selfUrl && env.KEEP_AWAKE !== 'off') {
+    setInterval(() => {
+      if (posts().some(p => p.status === 'approved' || p.status === 'publishing' || p.renderState === 'pending' || p.renderState === 'rendering')) fetch(`${selfUrl}/health`, { signal: AbortSignal.timeout(20000) }).catch(() => {});
+    }, 10 * 60000).unref();
+  }
 
   app.get('/api/social', (_req, res) => {
     const m = meta();

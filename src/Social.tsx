@@ -3,10 +3,11 @@ import './Social.css';
 import {
   getSocial, planSocial, saveSocial, trendSocial,
   createTextVideo, createImageVideo, startAutoReel, autoReelStatus, syncSocial, deleteSocial, retrySocial,
-  type SocialPost, type SocialData
+  getMonth, planMonth, approveMonth, retryMonth,
+  type SocialPost, type SocialData, type MonthSummary
 } from './lib/api';
 
-type Tab = 'create' | 'queue' | 'results';
+type Tab = 'month' | 'create' | 'queue' | 'results';
 type Mode = 'auto' | 'text' | 'image';
 type Filter = 'all' | 'draft' | 'approved' | 'published' | 'failed';
 type Run = (fn: () => Promise<unknown>) => void;
@@ -16,6 +17,8 @@ const local = (iso: string) => new Date(new Date(iso).getTime() - new Date(iso).
 const when = (iso: string) => new Date(iso).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const clock = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
 const num = (n?: number) => (n ?? 0).toLocaleString('en-IN');
+const PILLAR: Record<string, string> = { pain: 'Problem hook', how: 'How it works', offer: 'Free audit offer', objection: 'Answering doubts', trust: 'Trust' };
+const monthName = (key: string) => new Date(`${key}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 
 const ICONS: Record<string, ReactNode> = {
@@ -65,11 +68,13 @@ function PostCard({ post, run, open, setOpen }: { post: SocialPost; run: Run; op
   return <article className="igPost" id={`post-${post.id}`} data-focus={open}>
     <Phone small src={post.mediaUrl} text={post.hook} segments={6} />
     <div className="igPostBody">
-      <div className="igPostTop"><span className="igPill" data-s={post.status}>{STATUS[post.status] || post.status}</span><time dateTime={post.scheduledAt}>{post.status === 'published' && post.publishedAt ? `Posted ${when(post.publishedAt)}` : when(post.scheduledAt)}</time></div>
+      <div className="igPostTop"><span className="igPill" data-s={post.status}>{STATUS[post.status] || post.status}</span>{post.pillar && <small>{PILLAR[post.pillar] || post.pillar}</small>}<time dateTime={post.scheduledAt}>{post.status === 'published' && post.publishedAt ? `Posted ${when(post.publishedAt)}` : when(post.scheduledAt)}</time></div>
       <h3>{post.hook}</h3>
       {!open && <p className="igCaption">{excerpt}</p>}
       {post.error && <div className="igNote" data-tone={post.status === 'failed' ? 'bad' : ''}>{post.error}</div>}
-      {post.status === 'draft' && !/^https:\/\//.test(post.mediaUrl) && <div className="igNote">Add a public https video link to approve this draft.</div>}
+      {post.status === 'draft' && (post.renderState === 'pending' || post.renderState === 'rendering') && <div className="igNote">The video is being made. It will be ready in a few minutes.</div>}
+      {post.status === 'draft' && post.renderState === 'failed' && <div className="igNote" data-tone="bad">The video could not be made. Use Retry videos in the Month tab.</div>}
+      {post.status === 'draft' && !post.renderState && !/^https:\/\//.test(post.mediaUrl) && <div className="igNote">Add a public https video link to approve this draft.</div>}
       {post.status === 'published' && <Metrics post={post} />}
       {!locked && <div className="igActions">
         <button className="igBtn ink small" onClick={() => setOpen(!open)}>{open ? 'Close' : post.status === 'draft' ? 'Review and schedule' : 'Edit'}</button>
@@ -94,7 +99,10 @@ export default function Social() {
   const [data, setData] = useState<SocialData | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<Tab>('create');
+  const [tab, setTab] = useState<Tab>('month');
+  const [month, setMonth] = useState<MonthSummary | null>(null);
+  const [monthLang, setMonthLang] = useState<'mr' | 'hi' | 'en'>('mr');
+  const [notice, setNotice] = useState('');
   const [mode, setMode] = useState<Mode>('auto');
   const [filter, setFilter] = useState<Filter>('all');
   const [openId, setOpenId] = useState<string | null>(null);
@@ -109,8 +117,15 @@ export default function Social() {
   const [autoStep, setAutoStep] = useState('');
   const [autoWarn, setAutoWarn] = useState('');
 
-  const load = useCallback(() => getSocial().then(setData), []);
+  const load = useCallback(() => Promise.all([getSocial().then(setData), getMonth().then(setMonth)]).then(() => undefined), []);
   useEffect(() => { load().catch(e => setError(e.message)); }, [load]);
+  // While the calendar is being planned or its videos are being made, check again every 8 seconds.
+  const monthBusy = month?.status === 'planning' || month?.status === 'rendering';
+  useEffect(() => {
+    if (!monthBusy) return;
+    const t = setInterval(() => { load().catch(() => undefined); }, 8000);
+    return () => clearInterval(t);
+  }, [monthBusy, load]);
   useEffect(() => () => { if (imageUrl) URL.revokeObjectURL(imageUrl); }, [imageUrl]);
   useEffect(() => { if (tab === 'queue' && openId) document.getElementById(`post-${openId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, [tab, openId]);
 
@@ -185,7 +200,7 @@ export default function Social() {
   const segments = mode === 'auto' ? 6 : mode === 'text' ? Math.max(1, script.split(/\r?\n/).filter(l => l.trim()).length) : 1;
   const maxAud = Math.max(1, ...(data?.summary.byAudience.map(a => a.avgScore) ?? [1]));
   const maxFmt = Math.max(1, ...(data?.summary.byFormat.map(a => a.avgScore) ?? [1]));
-  const tabs: [Tab, string, number][] = [['create', 'Create', 0], ['queue', 'Queue', count.draft + count.failed], ['results', 'Results', 0]];
+  const tabs: [Tab, string, number][] = [['month', 'Month', 0], ['create', 'Create', 0], ['queue', 'Queue', count.draft + count.failed], ['results', 'Results', 0]];
   const filters: [Filter, string, number][] = [['all', 'All', posts.length], ['draft', 'Needs review', count.draft], ['approved', 'Scheduled', count.approved], ['published', 'Live', count.published], ['failed', 'Needs attention', count.failed]];
 
   return <div className="ig">
@@ -220,6 +235,44 @@ export default function Social() {
     <div className="igTabs" role="tablist" aria-label="Instagram agent sections">
       {tabs.map(([id, label, badge]) => <button key={id} role="tab" className="igTab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}{badge > 0 && <em>{badge}</em>}</button>)}
     </div>
+
+    {tab === 'month' && month && <div className="igResults">
+      <section className="igCard">
+        <div className="igPostTop"><h3>{monthName(month.key)} content calendar</h3>{month.autoPlan && <small>Plans itself on the 1st</small>}</div>
+        {month.status === 'none' || month.status === 'failed' ? <div className="igStack">
+          <p className="igHint">One tap plans up to {month.perMonth} reels for the rest of this month: problem hooks, how it works, the free audit offer, answers to doubts and trust. Every reel ends with “DM AUDIT” so viewers become enquiries. The videos are made one by one in the background.</p>
+          {month.status === 'failed' && month.error && <div className="igNote" data-tone="bad">{month.error}</div>}
+          <div><p className="igHint" style={{ marginBottom: 6 }}>Voice language</p>
+            <div className="igSeg">{([['mr', 'मराठी'], ['hi', 'हिंदी'], ['en', 'English']] as const).map(([v, l]) => <button key={v} aria-pressed={monthLang === v} onClick={() => setMonthLang(v)}>{l}</button>)}</div></div>
+          <div className="igActions"><button className="igBtn hot" disabled={busy} onClick={() => run(async () => { setNotice(''); await planMonth(monthLang); })}><Icon name="calendar" />Plan this month</button></div>
+        </div> : <div className="igStack">
+          {month.status === 'planning' && <div className="igProgress" role="status"><span className="igSpin" /><b>Writing this month’s scripts…</b><div className="igBar"><span /></div></div>}
+          {month.status === 'rendering' && <div className="igProgress" role="status"><span className="igSpin" /><b>{month.ready} of {month.total} videos ready</b><div className="igBar"><span /></div></div>}
+          <div className="igFacts"><span><b>{month.total}</b> posts planned</span><span><b>{month.ready}</b> videos ready</span><span><b>{month.approved}</b> scheduled</span><span><b>{month.published}</b> live</span>{month.failed > 0 && <span><b>{month.failed}</b> need attention</span>}</div>
+          {month.drafts > 0 && <div className="igActions">
+            <button className="igBtn hot" disabled={busy || month.status === 'planning'} onClick={() => run(async () => {
+              const r = await approveMonth();
+              setNotice(`${r.approved} posts scheduled${r.waiting ? `, ${r.waiting} more will be scheduled as their videos finish` : ''}${r.skipped ? `, ${r.skipped} need a look in the Queue` : ''}.${r.connected ? '' : ' Instagram is not connected, so nothing will publish until you connect it.'}`);
+            })}>Approve whole month ({month.drafts})</button>
+            <button className="igBtn line" onClick={() => setTab('queue')}>Review posts first</button>
+            {(month.renderFailed > 0 || month.status === 'rendering') && <button className="igBtn line" disabled={busy} onClick={() => run(async () => { const r = await retryMonth(); setNotice(`${r.retried} videos will be tried again now.`); })}>Retry videos</button>}
+          </div>}
+          {notice && <div className="igNote">{notice}</div>}
+          {month.warning && <div className="igNote" data-tone="bad">{month.warning}</div>}
+          {month.renderFailed > 0 && <div className="igNote" data-tone="bad">{month.renderFailed} videos could not be made. Press Retry videos.</div>}
+          {data && !data.connected && <div className="igNote">Instagram is not connected, so approved posts cannot publish yet.</div>}
+          <p className="igHint">Approved posts publish by themselves at 7:30 pm on their day. Nothing posts until you approve it.</p>
+          <div className="igActions"><button className="igBtn line small" disabled={busy || month.status === 'planning'} onClick={() => { if (window.confirm('Plan this month again? Posts that are not yet approved will be replaced. Approved and live posts stay.')) run(async () => { setNotice(''); await planMonth(monthLang, true); }); }}>Plan again</button></div>
+        </div>}
+      </section>
+      {month.results.published > 0 && <section className="igCard">
+        <h3>This month’s results</h3>
+        <div className="igFacts"><span><b>{month.results.published}</b> posts live</span><span><b>{num(month.results.reach)}</b> people reached</span><span><b>{num(month.results.saves + month.results.shares)}</b> saves and shares</span><span><b>{num(month.results.comments)}</b> comments</span><span><b>{month.results.enquiries}</b> enquiries from Instagram (AUDIT)</span></div>
+        {month.results.byPillar.length > 1 && <><p className="igSubhead" style={{ marginTop: 24 }}>What worked best</p><div className="igBars">{month.results.byPillar.map(a => <div className="igBarRow" key={a.pillar}><span>{PILLAR[a.pillar] || a.pillar}</span><i style={{ '--w': `${Math.max(3, Math.round(a.avgScore / Math.max(1, month.results.byPillar[0].avgScore) * 100))}%` } as React.CSSProperties} /><b>{a.avgScore}</b></div>)}</div></>}
+        {month.results.best.length > 0 && <><p className="igSubhead" style={{ marginTop: 24 }}>Best hooks</p><ol className="igLeader">{month.results.best.map((b, i) => <li key={b.hook + i}><span className="igRank">{i + 1}</span><span>{b.hook}</span><small>{num(b.reach)} reached</small></li>)}</ol></>}
+        <p className="igHint" style={{ marginTop: 14 }}>Enquiries count people who sent the word AUDIT by message or comment. Next month’s plan leans toward what scored best. Nobody can promise views or sales.</p>
+      </section>}
+    </div>}
 
     {tab === 'create' && <div className="igCreate">
       <section className="igCard">
