@@ -81,9 +81,6 @@
 .igSeg { display: inline-flex; gap: 4px; padding: 4px; background: var(--mist); border-radius: 12px; flex-wrap: wrap; }
 .igSeg button { min-height: 36px; padding: 0 14px; border: 0; border-radius: 9px; background: none; color: var(--muted); font-weight: 700; cursor: pointer; }
 .igSeg button[aria-pressed="true"] { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(10,26,79,.14); }
-.igIdeas { display: flex; gap: 8px; flex-wrap: wrap; }
-.igIdeas button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--mist); color: var(--ink); font-size: .8rem; font-weight: 600; cursor: pointer; }
-.igIdeas button:hover { border-color: var(--blue); }
 
 .igProgress { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: center; padding: 16px; border-radius: 14px; background: #fff7ee; border: 1px solid #ffd9b3; }
 .igSpin { width: 24px; height: 24px; border-radius: 50%; border: 3px solid #ffd9b3; border-top-color: var(--flame); animation: igSpin .9s linear infinite; }

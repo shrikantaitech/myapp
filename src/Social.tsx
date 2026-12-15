@@ -12,13 +12,6 @@ type Filter = 'all' | 'draft' | 'approved' | 'published' | 'failed';
 type Run = (fn: () => Promise<unknown>) => void;
 
 const STATUS: Record<string, string> = { draft: 'Needs review', approved: 'Scheduled', publishing: 'Publishing now', published: 'Live', failed: 'Needs attention' };
-const IDEAS = [
-  'Dental clinics lose patients to missed calls',
-  'Laundry customers keep asking "are my clothes ready?"',
-  'NGOs reply late to donors and volunteers',
-  'Enquiries are scattered across calls, WhatsApp and Instagram'
-];
-
 const local = (iso: string) => new Date(new Date(iso).getTime() - new Date(iso).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const when = (iso: string) => new Date(iso).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const clock = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
@@ -238,7 +231,6 @@ export default function Social() {
 
         {mode === 'auto' && <div className="igStack">
           <label>Your idea<textarea rows={3} maxLength={600} value={idea} onChange={e => setIdea(e.target.value)} placeholder="e.g. Dental clinics lose patients because calls are missed" /></label>
-          <div className="igIdeas" aria-label="Idea suggestions">{IDEAS.map(i => <button key={i} onClick={() => setIdea(i)}>{i}</button>)}</div>
           <div><p className="igHint" style={{ marginBottom: 6 }}>Voice language</p>
             <div className="igSeg">{([['mr', 'मराठी'], ['hi', 'हिंदी'], ['en', 'English']] as const).map(([v, l]) => <button key={v} aria-pressed={lang === v} onClick={() => setLang(v)}>{l}</button>)}</div></div>
           {busy && autoStep && <div className="igProgress" role="status"><span className="igSpin" /><b>{autoStep}</b><div className="igBar"><span /></div></div>}
