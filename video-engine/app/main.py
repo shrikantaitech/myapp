@@ -837,6 +837,26 @@ class Encoder:
 
 # --------------------------------------------------------------------------- text reel
 
+def draw_scene_tag(frame, scene, ts):
+    """Small editorial chapter marker gives each beat a clear story role."""
+    roles = ["THE HOOK", "THE MOMENT", "THE PROBLEM", "THE FIX", "THE PAYOFF", "YOUR NEXT STEP"]
+    label = roles[min(scene.index, len(roles) - 1)]
+    accent = tuple(scene.pal["accent"])
+    font = get_font(max(15, int(W * 0.027)))
+    text_w = int(font.getlength(label))
+    pad_x, pad_y = int(W * 0.035), int(H * 0.012)
+    font_h = max(1, font.getbbox(label)[3] - font.getbbox(label)[1])
+    box_w, box_h = text_w + pad_x * 2, int(font_h * 1.55) + pad_y * 2
+    x, y = (W - box_w) // 2, int(H * 0.285)
+    alpha = int(220 * min(1.0, max(0.0, ts / 0.16)))
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    d.rounded_rectangle((x, y, x + box_w, y + box_h), radius=box_h // 2,
+                        fill=(8, 12, 28, alpha), outline=accent + (min(220, alpha),), width=max(1, W // 360))
+    d.text((W / 2, y + box_h / 2), label, font=font, fill=(255, 255, 255, alpha), anchor="mm")
+    frame.alpha_composite(overlay) if frame.mode == "RGBA" else frame.paste(overlay, (0, 0), overlay)
+
+
 def render_text_frame(f, scenes, total, brand_pill, scene_cache):
     t = f / FPS
     sc = next((s for s in scenes if t < s.end), scenes[-1])
@@ -848,6 +868,7 @@ def render_text_frame(f, scenes, total, brand_pill, scene_cache):
     frame = upscale_bg(low, zoom, *sc.drift)
 
     if sc.kind == "text":
+        draw_scene_tag(frame, sc, ts)
         for w in sc.words:
             p = (ts - w.t0) / 0.24
             if p < 0:

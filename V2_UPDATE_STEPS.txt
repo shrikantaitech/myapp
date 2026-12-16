@@ -1,0 +1,29 @@
+SHRIKANTAI VIRAL GROWTH STUDIO V2 - UPDATE NOTES
+
+Files changed:
+1. server/autoreel.js
+   - Stronger native Marathi/Hindi writing instructions (not literal translation).
+   - Shorter, voice-friendly dialogue rules.
+   - Validates six complete scenes and Devanagari-script presence.
+   - Uses the local language template if AI output is malformed or not in the requested script.
+2. video-engine/app/main.py
+   - Adds an animated editorial chapter marker to each story beat: Hook, Moment, Problem, Fix, Payoff, Next Step.
+3. VIRAL_GROWTH_STUDIO.md
+   - Documents the v2 quality changes and current renderer limitations.
+
+DEPLOY:
+- Keep your existing Render environment variables and services.
+- In the GitHub repository connected to Render, replace server/autoreel.js and video-engine/app/main.py with these updated files and commit the changes.
+- Render should deploy the Node service and Python video-engine service from the new commit. If they are separate Render services/repositories, update the repository used by each service.
+- After both deployments finish, create a fresh Reel in the app. Old generated Reels will not change.
+- No Android APK rebuild is needed for these backend-only changes unless your frontend/API configuration has changed.
+
+IMPORTANT LIMITATION:
+This improves the current locally rendered motion-graphics style and Marathi/Hindi script quality. It does not turn the engine into a photorealistic human UGC/talking-avatar generator. That requires a separate capable video model and GPU hosting. No third-party video-generation API was added.
+
+TESTS:
+- Node syntax checks passed for server/autoreel.js and server/social.js.
+- Python syntax check passed for video-engine/app/main.py.
+- Marathi, Hindi and English local template generation tested (six scenes each).
+- Scene chapter-marker rendering smoke test passed.
+- Full frontend npm build could not be completed in this environment because npm dependency installation timed out; no frontend files were changed.

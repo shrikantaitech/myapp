@@ -50,3 +50,10 @@ The project no longer contains HeyGen calls or avatar endpoints. Video frames an
 - API: `cd server && npm ci && npm start`
 - Video engine: `cd video-engine && pip install -r requirements.txt && uvicorn app.main:app --reload --port 8001`
 - Copy `server/.env.example` to `server/.env` and set the required secrets. Keep `.env` out of Git.
+
+## v2 quality update
+
+- Reel scripts now explicitly distinguish native spoken Marathi and Hindi instead of literal translation. The prompt asks for short, voice-friendly sentences and separate on-screen copy.
+- Marathi/Hindi output is checked for six complete scenes and a Devanagari-script threshold before rendering. Invalid model output falls back to the local reviewed-language template rather than producing a broken reel.
+- Reels now include an animated editorial chapter marker (Hook, Moment, Problem, Fix, Payoff, Next Step) for clearer story progression.
+- The renderer remains a locally rendered motion-graphics engine (Pillow + NumPy + FFmpeg), not a photorealistic human/UGC generator. No third-party video-generation API was added.
