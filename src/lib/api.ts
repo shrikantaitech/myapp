@@ -6,8 +6,21 @@ export type LeadStatus = 'new' | 'qualified' | 'contacted' | 'proposal' | 'negot
 export type Lead = {
   id: string; name: string; website: string; industry: string; location: string; contact: string;
   email: string; phone: string; need: string; evidence: string; sourceUrl: string; fitScore: number;
-  estimatedValue: number; status: LeadStatus; notes: string; createdAt: string; updatedAt: string; verifiedAt?: string;
+  estimatedValue: number; status: LeadStatus; notes: string; createdAt: string; updatedAt: string; verifiedAt?: string; wa?: WaInfo;
 };
+// confirmed: their own website links to WhatsApp with this number. likely: a mobile number. unlikely: a landline. invalid: the owner found it is not on WhatsApp.
+export type WaStatus = 'confirmed' | 'likely' | 'unknown' | 'unlikely' | 'none' | 'invalid';
+export type WaInfo = {
+  status: WaStatus; number: string; display: string; source: string; type: string; country: string;
+  link: string; message: string; step: 'first' | 'followup1' | 'followup2' | 'none';
+  stage: string; stageLabel: string; nextStep: string; nextStepAt: string; due: boolean; lastActionAt: string;
+  history: { at: string; action: string; note?: string }[];
+};
+export type OutreachAction = 'sent' | 'replied' | 'call_booked' | 'proposal_sent' | 'no_reply' | 'not_interested' | 'bad_number' | 'reset';
+export type OutreachSummary = { ready: number; due: number; replied: number; waiting: number; booked: number; noWhatsapp: number; sentToday: number; dailyLimit: number };
+export type OutreachQueue = { summary: OutreachSummary; replied: Lead[]; due: Lead[]; ready: Lead[]; booked: Lead[]; waiting: Lead[]; other: Lead[]; closed: Lead[] };
+export type MarketPreset = { id: string; label: string; cities: string[] };
+export type MsgLang = 'en' | 'mr' | 'hi';
 export type Proposal = { id: string; leadId: string; leadName: string; service: string; content: string; status: string; createdAt: string };
 export type Followup = { id: string; leadId: string; leadName: string; note: string; dueAt: string; done: boolean; createdAt: string };
 
@@ -31,11 +44,28 @@ export const login = async (user: string, password: string) => {
 export const logout = () => { token = ''; sessionStorage.removeItem(TOKEN_KEY); };
 export const isLoggedIn = () => Boolean(token);
 export const getBootstrap = () => call<any>('/api/bootstrap');
-export const getLeads = (q = '', status = 'all') => call<{ leads: Lead[] }>(`/api/leads?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`);
+export const getLeads = (q = '', status = 'all', lang: MsgLang = 'en') => call<{ leads: Lead[] }>(`/api/leads?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}&lang=${lang}`);
+export const getOutreachQueue = (lang: MsgLang) => call<OutreachQueue>(`/api/outreach/queue?lang=${lang}`);
+export const recordOutreach = (id: string, action: OutreachAction, lang: MsgLang, note = '') => call<{ lead: Lead; summary: OutreachSummary }>(`/api/leads/${id}/outreach`, { body: { action, lang, note } });
 export const createLead = (lead: Partial<Lead>) => call<{ lead: Lead }>('/api/leads', { body: lead });
 export const updateLead = (id: string, changes: Partial<Lead>) => call<{ lead: Lead }>(`/api/leads/${id}`, { method: 'PATCH', body: changes });
 export const deleteLead = (id: string) => call<{ ok: boolean }>(`/api/leads/${id}`, { method: 'DELETE' });
-export const discover = (params: { city: string; service: string; industry: string; count: number }) => call<{ added: Lead[]; totalFound: number; sources: { title: string; uri: string }[]; note: string }>('/api/agents/discover', { body: params });
+export type DiscoverResult = {
+  added: Lead[]; totalFound: number; whatsappReady: number; skippedNoWhatsapp: number; listingOnly: number; note: string;
+  perCity: { city: string; found: number; added: number; whatsappReady: number; skipped: number }[]; errors: { city: string; message: string }[]; sources: { title: string; uri: string }[];
+};
+// Discovery runs on the server as a job (it takes minutes); this starts it and checks it every 3 seconds.
+export const discover = async (params: { cities: string[]; service: string; industry: string; count: number; contact: 'whatsapp' | 'any' }, onStep: (step: string) => void = () => undefined) => {
+  const { jobId } = await call<{ jobId: string }>('/api/agents/discover', { body: params });
+  for (let i = 0; i < 600; i++) {
+    await new Promise(r => setTimeout(r, 3000));
+    const s = await call<{ status: 'working' | 'done' | 'failed'; step: string; error: string; result: DiscoverResult | null }>(`/api/agents/discover/${encodeURIComponent(jobId)}`);
+    onStep(s.step);
+    if (s.status === 'failed') throw new Error(s.error || 'Discovery failed.');
+    if (s.status === 'done' && s.result) return s.result;
+  }
+  throw new Error('Discovery is still running. Check your leads in a few minutes.');
+};
 export const createProposal = (leadId: string, service: string, offer: string) => call<{ proposal: Proposal }>('/api/agents/proposal', { body: { leadId, service, offer } });
 export const getProposals = () => call<{ proposals: Proposal[] }>('/api/proposals');
 export const updateProposal = (id: string, changes: Partial<Proposal>) => call<{ proposal: Proposal }>(`/api/proposals/${id}`, { method: 'PATCH', body: changes });
@@ -47,14 +77,14 @@ export const health = () => call<{ ok: boolean; timestamp: string; aiConfigured:
 
 export type AutopilotRun = {
   id: string; startedAt: string; finishedAt: string; trigger: string; status: string;
-  added: number; report?: string; markets: { city: string; found: number; added: number; sources: { title: string; uri: string }[] }[];
+  added: number; whatsappReady?: number; skippedNoWhatsapp?: number; report?: string; markets: { city: string; found: number; added: number; whatsappReady?: number; skipped?: number; sources: { title: string; uri: string }[] }[];
   errors: { city?: string; message: string }[];
 };
 export type AutopilotSettings = {
   enabled: boolean; timezone: string; runAt: string; dailyTargets: number; countPerMarket: number;
-  markets: string[]; industry: string; service: string; lastRunDate: string; lastRunAt: string; marketCursor?: number;
+  markets: string[]; industry: string; service: string; lastRunDate: string; lastRunAt: string; marketCursor?: number; contactMode: 'whatsapp' | 'any';
 };
-export const getAutopilot = () => call<{ settings: AutopilotSettings; runs: AutopilotRun[]; running: boolean }>('/api/autopilot');
+export const getAutopilot = () => call<{ settings: AutopilotSettings; runs: AutopilotRun[]; running: boolean; presets: MarketPreset[]; outreach: OutreachSummary }>('/api/autopilot');
 export const saveAutopilot = (settings: Partial<AutopilotSettings>) => call<{ settings: AutopilotSettings; running: boolean }>('/api/autopilot', { method: 'PUT', body: settings });
 export const runAutopilotNow = () => call<{ run: AutopilotRun }>('/api/autopilot/run', { body: {} });
 

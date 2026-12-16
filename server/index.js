@@ -11,6 +11,9 @@ import path from 'path';
 import { rankLeads } from './ml.js';
 import { registerGrowth } from './growth.js';
 import { registerSocial } from './social.js';
+import { bestWhatsapp, countryOfMarket, isWhatsappReady, parsePhone } from './phone.js';
+import { registerOutreach, decorate, ensureWhatsapp, ensureOutreach, backfill, summary as outreachSummary, LANGS } from './outreach.js';
+import { MARKET_PRESETS, OLD_DEFAULT_MARKETS, presetList } from './markets.js';
 import { verifyBusiness, qualify } from './verify.js';
 import { aiConfigured } from './llm.js';
 import { serpBusinesses } from './serp.js';
@@ -50,8 +53,9 @@ const defaultAutopilot = () => ({
   runAt: '09:00',
   dailyTargets: 2,
   countPerMarket: 3,
-  markets: ['Pune, Maharashtra, India', 'Mumbai, Maharashtra, India', 'Bengaluru, Karnataka, India', 'London, United Kingdom', 'Dubai, United Arab Emirates', 'Singapore'],
-  industry: 'clinics, hospitals, real estate, professional services, manufacturers and SMEs',
+  markets: [...MARKET_PRESETS.india_all.cities],
+  contactMode: 'whatsapp',
+  industry: 'dental clinics, skin clinics, laundries and dry cleaners, salons, coaching classes, NGOs and local service businesses',
   service: servicesPlaceholder(),
   lastRunDate: '',
   lastRunAt: '',
@@ -139,20 +143,29 @@ app.get('/api/bootstrap', (_req, res) => {
     followupsDue: db.followups.filter(x => !x.done && x.dueAt <= now()).length,
     won: db.leads.filter(x => x.status === 'won').length,
     pipelineValue: db.leads.filter(x => !['lost', 'won'].includes(x.status)).reduce((s, x) => s + (Number(x.estimatedValue) || 0), 0)
-  }, activity: db.activity.slice(0, 8) });
+  }, outreach: outreachSummary(db), marketPresets: presetList(), activity: db.activity.slice(0, 8) });
 });
+
+// One-time upgrades: Autopilot used to ship with a short list of markets, and older leads have no WhatsApp or outreach data yet.
+if (JSON.stringify(db.autopilot?.markets) === JSON.stringify(OLD_DEFAULT_MARKETS)) db.autopilot.markets = [...MARKET_PRESETS.india_all.cities];
+if (backfill(db)) save();
 
 registerGrowth(app, () => db);
 registerSocial(app, { getDb: () => db, save, log, id });
+registerOutreach(app, { getDb: () => db, save, log, id });
 app.get('/api/insights', (_req, res) => res.json(rankLeads(db)));
 
 app.get('/api/leads', (req, res) => {
   const q = safeText(req.query.q, 120).toLowerCase();
   const status = safeText(req.query.status, 30);
+  const wa = safeText(req.query.wa, 20), stage = safeText(req.query.stage, 30), lang = LANGS.includes(req.query.lang) ? req.query.lang : 'en';
   let items = [...db.leads];
   if (status && status !== 'all') items = items.filter(x => x.status === status);
   if (q) items = items.filter(x => [x.name, x.industry, x.location, x.need, x.email].join(' ').toLowerCase().includes(q));
-  res.json({ leads: items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) });
+  if (wa === 'ready') items = items.filter(x => isWhatsappReady(x.whatsapp));
+  if (wa === 'none') items = items.filter(x => !isWhatsappReady(x.whatsapp));
+  if (stage && stage !== 'all') items = items.filter(x => (x.outreach?.stage || 'not_started') === stage);
+  res.json({ leads: items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(x => decorate(x, lang)) });
 });
 
 app.post('/api/leads', (req, res) => {
@@ -170,8 +183,9 @@ app.post('/api/leads', (req, res) => {
     status: ['new','qualified','contacted','proposal','negotiation','won','lost'].includes(b.status) ? b.status : 'new',
     notes: safeText(b.notes, 2000), createdAt: now(), updatedAt: now()
   };
+  ensureWhatsapp(lead); ensureOutreach(lead);
   db.leads.unshift(lead); log('lead_created', { leadId: lead.id, name: lead.name });
-  res.status(201).json({ lead });
+  res.status(201).json({ lead: decorate(lead) });
 });
 
 app.patch('/api/leads/:id', (req, res) => {
@@ -185,8 +199,9 @@ app.patch('/api/leads/:id', (req, res) => {
   if ('fitScore' in b) lead.fitScore = Math.max(0, Math.min(100, Number(b.fitScore) || 0));
   if ('status' in b && ['new','qualified','contacted','proposal','negotiation','won','lost'].includes(b.status)) lead.status = b.status;
   if (!['won', 'lost'].includes(lead.status)) delete lead.closedAt; else lead.closedAt ||= now();
+  if ('phone' in b || 'location' in b) ensureWhatsapp(lead, { force: 'phone' in b });
   lead.updatedAt = now(); save();
-  res.json({ lead });
+  res.json({ lead: decorate(lead) });
 });
 
 app.delete('/api/leads/:id', (req, res) => {
@@ -372,41 +387,65 @@ async function findCandidates(city, industry, count) {
   return { items: await fetchOsmBusinesses(city, count), source: 'OpenStreetMap' };
 }
 
-async function discoverForMarket({ city, service, industry, count }) {
+// contact 'whatsapp' keeps only businesses with a WhatsApp-capable number (a mobile, or a number their own website links to WhatsApp).
+// contact 'any' keeps every verified business that publishes a phone or email.
+const parseWaLink = (digits, country) => { const p = parsePhone(`+${digits}`, country); return p?.iso ? p : parsePhone(digits, country) || p; };
+
+async function discoverForMarket({ city, service, industry, count, contact = 'any', onStep = () => {} }) {
   const added = []; const seen = new Set();
+  const country = countryOfMarket(city), wantWa = contact === 'whatsapp';
   const industryWords = String(industry || '').toLowerCase().split(/[,;\s]+/).filter(x => x.length > 3);
   const keyOf = n => n.toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+  db.noWhatsapp ||= [];
   const known = new Set([...db.leads.map(x => keyOf(x.name)), ...db.rejected]);
+  const noWa = new Set(db.noWhatsapp);
   const relevant = item => industryWords.some(w => `${item.category} ${item.name}`.toLowerCase().includes(w));
+  const listingWa = item => bestWhatsapp([{ raw: item.phone, source: 'Mobile number on their Google Maps listing' }], country);
   // Search more pages until the target is met. SERP_MAX_PER_RUN caps credits spent per run.
   const rounds = Math.max(1, Number(process.env.SERP_MAX_PER_RUN) || 8);
-  let source = '', totalFound = 0;
+  let source = '', totalFound = 0, skippedNoWhatsapp = 0, listingOnly = 0;
   for (let round = 0; round < rounds && added.length < count; round++) {
     let batch;
+    onStep(`${city}: searching (page ${round + 1})`);
     try { batch = await findCandidates(city, industry, count); }
     catch (error) { if (!round) throw error; break; }
     source = batch.source; totalFound += batch.items.length;
-    const candidates = batch.items;
-    const queue = candidates.filter(item => {
+    const queue = batch.items.filter(item => {
       const key = keyOf(item.name);
-      if (!item.website || !key || seen.has(key) || known.has(key)) return false;
+      if (!key || seen.has(key) || known.has(key) || (wantWa && noWa.has(key))) return false;
+      // A business with no website can still be messaged on WhatsApp when its map listing shows a mobile number.
+      if (!item.website && !(wantWa && isWhatsappReady(listingWa(item)))) return false;
       seen.add(key); return true;
-    }).sort((a, b) => relevant(b) - relevant(a));
+    }).sort((a, b) => (relevant(b) - relevant(a)) || (wantWa ? isWhatsappReady(listingWa(b)) - isWhatsappReady(listingWa(a)) : 0));
     for (let i = 0; i < queue.length && added.length < count; i += 5) {
-      const checked = await Promise.all(queue.slice(i, i + 5).map(async item => ({ item, site: await verifyBusiness(item) })));
+      onStep(`${city}: checking businesses (${added.length} of ${count} saved)`);
+      const checked = await Promise.all(queue.slice(i, i + 5).map(async item => ({ item, site: item.website ? await verifyBusiness(item, { country, wantWhatsapp: wantWa }) : null })));
       for (const { item, site } of checked) {
-        if (!site) { db.rejected = [...db.rejected, keyOf(item.name)].slice(-2000); continue; }
-        if (added.length >= count || db.leads.some(x => keyOf(x.name) === keyOf(item.name))) continue;
-        const ai = await qualify(item, site, service);
+        const key = keyOf(item.name);
+        const listing = listingWa(item), listingOk = wantWa && isWhatsappReady(listing);
+        if (!site && !listingOk) { if (item.website) db.rejected = [...db.rejected, key].slice(-2000); continue; }
+        if (added.length >= count || db.leads.some(x => keyOf(x.name) === key)) continue;
+        const wa = bestWhatsapp([
+          ...(site?.whatsapp || []).map(d => ({ parsed: parseWaLink(d, country), confirmed: true })),
+          ...(site?.phones || []).map(p => ({ parsed: p, source: 'Mobile number on their website' })),
+          { raw: item.phone, source: 'Mobile number on their Google Maps listing' }
+        ], country);
+        if (wantWa && !isWhatsappReady(wa)) { skippedNoWhatsapp++; db.noWhatsapp = [...db.noWhatsapp, key].slice(-3000); continue; }
+        const ai = site ? await qualify(item, site, service) : null;
+        if (!site) listingOnly++;
         const lead = {
-          id: id(), name: item.name, website: site.website, industry: item.category,
-          location: item.address ? `${item.address}, ${city}` : city,
-          contact: '', email: site.email, phone: site.phone,
+          id: id(), name: item.name, website: site?.website || item.website || '', industry: item.category,
+          location: item.address ? `${item.address}, ${city}` : city, country,
+          contact: '', email: site?.email || item.email || '', phone: wa.display || site?.phone || item.phone || '',
+          whatsapp: { status: wa.status, number: wa.number, display: wa.display, type: wa.type, country: wa.country, source: wa.source },
+          outreach: { stage: 'not_started', nextStepAt: '', history: [] },
           need: ai ? ai.need : `Potential fit for ${service}. Need not yet assessed.`,
-          evidence: `Website live and contact published on it.${ai ? ` Site says: "${ai.quote}"` : ''}`,
-          sourceUrl: item.sourceUrl || osmSource(item.element), fitScore: ai ? ai.fitScore : 50, estimatedValue: 0, status: 'new',
+          evidence: site
+            ? `Website live and contact published on it. WhatsApp: ${wa.source}.${ai ? ` Site says: "${ai.quote}"` : ''}`
+            : `Listed on Google Maps with a mobile number (${wa.source}). Website could not be verified.`,
+          sourceUrl: item.sourceUrl || osmSource(item.element), fitScore: Math.min(100, (ai ? ai.fitScore : site ? 50 : 40) + (wa.status === 'confirmed' ? 10 : 0)), estimatedValue: 0, status: 'new',
           notes: `Target industry: ${industry}. ${ai ? `AI assessment by ${ai.provider}.` : 'AI assessment unavailable.'} Buying intent is not verified.`,
-          verifiedAt: now(), createdAt: now(), updatedAt: now()
+          ...(site ? { verifiedAt: now() } : {}), createdAt: now(), updatedAt: now()
         };
         db.leads.unshift(lead); added.push(lead);
       }
@@ -414,23 +453,54 @@ async function discoverForMarket({ city, service, industry, count }) {
     save();
     if (source === 'OpenStreetMap') break;
   }
-  log('opportunities_discovered', { count: added.length, service, city, source });
+  const whatsappReady = added.filter(l => isWhatsappReady(l.whatsapp)).length;
+  log('opportunities_discovered', { count: added.length, whatsappReady, skippedNoWhatsapp, service, city, source });
   const uri = source === 'OpenStreetMap' ? 'https://www.openstreetmap.org/copyright' : 'https://serpapi.com/google-maps-api';
-  return { added, totalFound, sources: [{ title: source, uri }], city, source, note: 'Verify each business before outreach.' };
+  return { added, totalFound, whatsappReady, skippedNoWhatsapp, listingOnly, sources: [{ title: source, uri }], city, source, note: 'Verify each business before outreach.' };
 }
 
-app.post('/api/agents/discover', async (req, res) => {
-  const city = safeText(req.body?.city || COMPANY_CITY, 120);
+// Discovery for one or more cities. Each city gets an equal share of the target, and one failing city does not stop the others.
+async function discoverCities({ cities, service, industry, count, contact, onStep }) {
+  const per = Math.max(1, Math.ceil(count / cities.length)), out = { added: [], totalFound: 0, whatsappReady: 0, skippedNoWhatsapp: 0, listingOnly: 0, perCity: [], errors: [], sources: [] };
+  for (const city of cities) {
+    try {
+      const r = await discoverForMarket({ city, service, industry, count: per, contact, onStep });
+      out.added.push(...r.added); out.totalFound += r.totalFound; out.whatsappReady += r.whatsappReady; out.skippedNoWhatsapp += r.skippedNoWhatsapp; out.listingOnly += r.listingOnly;
+      out.perCity.push({ city, found: r.totalFound, added: r.added.length, whatsappReady: r.whatsappReady, skipped: r.skippedNoWhatsapp });
+      for (const s of r.sources) if (s.title && !out.sources.some(x => x.title === s.title)) out.sources.push(s);
+    } catch (error) {
+      out.errors.push({ city, message: safeText(error.message, 300) });
+      out.perCity.push({ city, found: 0, added: 0, whatsappReady: 0, skipped: 0 });
+    }
+  }
+  return out;
+}
+
+const discoverJobs = new Map();
+const readCities = body => [...new Set((Array.isArray(body?.cities) ? body.cities : [body?.city || COMPANY_CITY]).map(x => safeText(x, 120)).filter(Boolean))].slice(0, 5);
+
+app.post('/api/agents/discover', (req, res) => {
+  const cities = readCities(req.body);
   const service = safeText(req.body?.service || services[0], 160);
   const industry = safeText(req.body?.industry || 'businesses with visible digital or operational needs', 160);
-  const count = Math.max(3, Math.min(50, Number(req.body?.count) || 50));
-  try {
-    const result = await discoverForMarket({ city, service, industry, count });
-    res.json({ ...result, note: `Source: ${result.source}. Verify the business and need before contacting.` });
-  } catch (error) {
-    console.error('Discovery failed:', error.message);
-    res.status(502).json({ error: error.message || 'Free public-data discovery failed. Retry later.' });
-  }
+  const count = Math.max(3, Math.min(50, Number(req.body?.count) || 20));
+  const contact = req.body?.contact === 'any' ? 'any' : 'whatsapp';
+  if (!cities.length) return res.status(400).json({ error: 'Add at least one city.' });
+  if ([...discoverJobs.values()].some(j => j.status === 'working')) return res.status(409).json({ error: 'A discovery run is already in progress. Wait for it to finish.' });
+  for (const [k, j] of discoverJobs) if (Date.now() - j.at > 3600000) discoverJobs.delete(k);
+  // Discovery takes minutes, longer than a hosting proxy waits for one request, so it runs as a job that the page checks.
+  const jobId = id(), job = { status: 'working', step: 'Starting…', at: Date.now() };
+  discoverJobs.set(jobId, job);
+  discoverCities({ cities, service, industry, count, contact, onStep: step => { job.step = step; } }).then(r => {
+    if (!r.added.length && r.errors.length === cities.length) return Object.assign(job, { status: 'failed', error: r.errors[0].message || 'Discovery failed. Retry later.' });
+    Object.assign(job, { status: 'done', step: 'Done', result: { ...r, note: `Source: ${r.sources.map(s => s.title).join(', ') || 'public map data'}. Verify the business and need before contacting.` } });
+  }).catch(error => Object.assign(job, { status: 'failed', error: safeText(error.message, 300) || 'Discovery failed. Retry later.' }));
+  res.status(202).json({ jobId });
+});
+app.get('/api/agents/discover/:jobId', (req, res) => {
+  const job = discoverJobs.get(req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'Discovery job not found. Start again.' });
+  res.json({ status: job.status, step: job.step, error: job.error || '', result: job.result || null });
 });
 
 app.post('/api/agents/proposal', async (req, res) => {
@@ -476,6 +546,10 @@ app.post('/api/agents/daily-plan', async (_req, res) => {
   const active = db.leads.filter(x => ['qualified','contacted','proposal','negotiation'].includes(x.status)).slice(0, 5);
   const actions = [];
   due.slice(0, 3).forEach(x => actions.push(`Follow up with ${x.leadName}: ${x.note} (10–15 min).`));
+  const o = outreachSummary(db);
+  if (o.replied) actions.unshift(`Answer ${o.replied} WhatsApp ${o.replied === 1 ? 'reply' : 'replies'} first and offer the audit call.`);
+  if (o.due) actions.push(`Send ${o.due} WhatsApp follow-up${o.due === 1 ? '' : 's'} that ${o.due === 1 ? 'is' : 'are'} due (Outreach tab).`);
+  if (o.ready && o.sentToday < o.dailyLimit) actions.push(`Send the first WhatsApp message to the top ${Math.min(o.ready, o.dailyLimit - o.sentToday)} ready leads (${o.sentToday} sent today, limit ${o.dailyLimit} a day).`);
   fresh.slice(0, 3).forEach(x => actions.push(`Verify ${x.name}'s website, decision-maker and actual need before qualifying (15 min).`));
   active.slice(0, 3).forEach(x => actions.push(`Move ${x.name} forward: confirm next step and update CRM status (15 min).`));
   if (!actions.length) actions.push('Add 3 manually verified target businesses to CRM, then research their needs and identify the right contact.');
@@ -485,7 +559,7 @@ app.post('/api/agents/daily-plan', async (_req, res) => {
   res.json({ plan, dueFollowups: due.length, generatedAt: now(), generator: 'free_rules' });
 });
 
-// Autonomous opportunity research: discovery only. It never contacts prospects or sends messages.
+// Autonomous opportunity research: discovery only. It never contacts prospects or sends messages. The owner sends each WhatsApp message by hand from the Outreach tab.
 const autopilotState = { running: false };
 const localDateKey = (date = new Date(), timezone = 'Asia/Kolkata') => new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
 const localClock = (date = new Date(), timezone = 'Asia/Kolkata') => new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date);
@@ -495,14 +569,14 @@ async function runAutopilot(trigger = 'manual') {
   autopilotState.running = true;
   const config = db.autopilot;
   const startedAt = now();
-  const run = { id: id(), startedAt, finishedAt: '', trigger, status: 'running', markets: [], added: 0, errors: [] };
+  const run = { id: id(), startedAt, finishedAt: '', trigger, status: 'running', markets: [], added: 0, whatsappReady: 0, skippedNoWhatsapp: 0, errors: [] };
   config.runs.unshift(run); config.runs = config.runs.slice(0, 30);
   const today = localDateKey(new Date(), config.timezone || 'Asia/Kolkata');
   config.lastRunAt = startedAt; save();
   try {
     const markets = Array.isArray(config.markets) ? config.markets.filter(Boolean) : [];
     if (!markets.length) throw new Error('Add at least one target market before running Autopilot.');
-    const count = Math.max(1, Math.min(5, Number(config.dailyTargets) || 2));
+    const count = Math.max(1, Math.min(10, Number(config.dailyTargets) || 2));
     const startIndex = Number(config.marketCursor || 0) % markets.length;
     const selectedMarkets = Array.from({ length: Math.min(count, markets.length) }, (_, i) => markets[(startIndex + i) % markets.length]);
     config.marketCursor = (startIndex + selectedMarkets.length) % markets.length;
@@ -512,10 +586,11 @@ async function runAutopilot(trigger = 'manual') {
           city,
           service: safeText(config.service || services[0], 160),
           industry: safeText(config.industry || 'businesses with visible digital or operational needs', 300),
-          count: Math.max(3, Math.min(5, Number(config.countPerMarket) || 3))
+          count: Math.max(3, Math.min(10, Number(config.countPerMarket) || 3)),
+          contact: config.contactMode === 'any' ? 'any' : 'whatsapp'
         });
-        run.markets.push({ city, found: result.totalFound, added: result.added.length, sources: result.sources.slice(0, 8) });
-        run.added += result.added.length;
+        run.markets.push({ city, found: result.totalFound, added: result.added.length, whatsappReady: result.whatsappReady, skipped: result.skippedNoWhatsapp, sources: result.sources.slice(0, 8) });
+        run.added += result.added.length; run.whatsappReady += result.whatsappReady; run.skippedNoWhatsapp += result.skippedNoWhatsapp;
       } catch (error) {
         run.errors.push({ city, message: safeText(error.message, 300) });
         run.markets.push({ city, found: 0, added: 0, sources: [] });
@@ -524,7 +599,8 @@ async function runAutopilot(trigger = 'manual') {
       await sleep(1200);
     }
     run.status = run.errors.length === selectedMarkets.length ? 'failed' : run.errors.length ? 'partial' : 'completed';
-    run.report = `${run.added} new prospects saved from ${selectedMarkets.length} rotating markets. Review evidence and prioritize high-fit prospects before outreach.`;
+    const o = outreachSummary(db);
+    run.report = `${run.added} new prospects saved (${run.whatsappReady} WhatsApp-ready) from ${selectedMarkets.length} cities${run.skippedNoWhatsapp ? `; ${run.skippedNoWhatsapp} skipped for having no WhatsApp-capable number` : ''}. Outreach queue: ${o.ready} ready for a first message, ${o.due} follow-ups due, ${o.replied} replies waiting. Messages are never sent automatically.`;
     run.finishedAt = now();
     if (run.status === 'completed' || run.status === 'partial') config.lastRunDate = today;
     save();
@@ -551,20 +627,21 @@ async function maybeScheduleAutopilot(trigger = 'scheduler') {
 
 app.get('/api/autopilot', (_req, res) => {
   const { runs = [], ...settings } = db.autopilot || defaultAutopilot();
-  res.json({ settings, runs, running: autopilotState.running });
+  res.json({ settings, runs, running: autopilotState.running, presets: presetList(), outreach: outreachSummary(db) });
 });
 app.put('/api/autopilot', (req, res) => {
   const b = req.body || {};
   const current = db.autopilot || defaultAutopilot();
-  const markets = Array.isArray(b.markets) ? [...new Set(b.markets.map(x => safeText(x, 120)).filter(Boolean))].slice(0, 20) : current.markets;
+  const markets = Array.isArray(b.markets) ? [...new Set(b.markets.map(x => safeText(x, 120)).filter(Boolean))].slice(0, 40) : current.markets;
   if (!markets.length) return res.status(400).json({ error: 'Keep at least one target market in the rotation.' });
   const runAt = /^([01]\d|2[0-3]):[0-5]\d$/.test(b.runAt || '') ? b.runAt : current.runAt;
   db.autopilot = {
     ...current,
     enabled: typeof b.enabled === 'boolean' ? b.enabled : current.enabled,
     runAt,
-    dailyTargets: Math.max(1, Math.min(5, Number(b.dailyTargets) || current.dailyTargets || 2)),
-    countPerMarket: Math.max(3, Math.min(5, Number(b.countPerMarket) || current.countPerMarket || 3)),
+    dailyTargets: Math.max(1, Math.min(10, Number(b.dailyTargets) || current.dailyTargets || 2)),
+    countPerMarket: Math.max(3, Math.min(10, Number(b.countPerMarket) || current.countPerMarket || 3)),
+    contactMode: ['whatsapp', 'any'].includes(b.contactMode) ? b.contactMode : current.contactMode || 'whatsapp',
     markets,
     industry: safeText(b.industry ?? current.industry, 300),
     service: safeText(b.service ?? current.service ?? services[0], 160)
