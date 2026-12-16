@@ -23,7 +23,7 @@ const {
   ALLOWED_ORIGINS = '', FRONTEND_ORIGIN = '', PORT = 8080,
   DATA_DIR = path.join(process.cwd(), 'data'), COMPANY_NAME = 'ShrikantAI Innovation',
   COMPANY_CITY = 'Pune, Maharashtra, India',
-  COMPANY_SERVICES = 'AI Agents & Business Automation, Custom Software Development, Web & Mobile App Development, Healthcare Technology Solutions, WhatsApp & CRM Automation, AI Consulting & Integration',
+  COMPANY_SERVICES = 'Website Development, WhatsApp Automation, CRM Software, Laundry App, Illaj Sathi AI App, Digital Marketing',
   SUPABASE_URL = '', SUPABASE_SERVICE_ROLE_KEY = ''
 } = process.env;
 
