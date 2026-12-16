@@ -15,7 +15,7 @@ import { bestWhatsapp, countryOfMarket, isWhatsappReady, parsePhone } from './ph
 import { registerOutreach, decorate, ensureWhatsapp, ensureOutreach, backfill, summary as outreachSummary, LANGS } from './outreach.js';
 import { MARKET_PRESETS, OLD_DEFAULT_MARKETS, presetList } from './markets.js';
 import { verifyBusiness, qualify } from './verify.js';
-import { aiConfigured } from './llm.js';
+import { aiConfigured, askJson } from './llm.js';
 import { serpBusinesses } from './serp.js';
 
 const {
@@ -263,6 +263,108 @@ registerGrowth(app, () => db);
 registerSocial(app, { getDb: () => db, save, log, id });
 registerOutreach(app, { getDb: () => db, save, log, id });
 app.get('/api/insights', (_req, res) => res.json(rankLeads(db)));
+
+// Founder-only sales intelligence. Scores are derived from saved CRM records;
+// optional AI adds coaching language but never invents contact facts or outcomes.
+app.post('/api/sales/intelligence', async (_req, res) => {
+  const current = now();
+  const openLeads = db.leads.filter(x => !['won', 'lost'].includes(x.status));
+  const followupsByLead = new Map();
+  for (const item of db.followups.filter(x => !x.done)) {
+    const list = followupsByLead.get(item.leadId) || [];
+    list.push(item); followupsByLead.set(item.leadId, list);
+  }
+  const scored = openLeads.map(lead => {
+    const statusWeight = ({ negotiation: 30, proposal: 26, qualified: 22, contacted: 16, new: 12 })[lead.status] || 8;
+    const fit = Math.max(0, Math.min(100, Number(lead.fitScore) || 0));
+    const value = Math.max(0, Number(lead.estimatedValue) || 0);
+    const ageDays = Math.max(0, (Date.now() - Date.parse(lead.updatedAt || lead.createdAt || current)) / 86400000);
+    const pending = followupsByLead.get(lead.id) || [];
+    const overdue = pending.filter(x => Date.parse(x.dueAt) <= Date.now()).length;
+    const recency = Math.max(0, 18 - Math.min(18, ageDays * 1.5));
+    const valuePoints = value > 0 ? Math.min(15, Math.log10(value + 1) * 4) : 0;
+    const score = Math.round(Math.min(100, statusWeight + fit * .25 + recency + valuePoints + Math.min(20, overdue * 10)));
+    let action = 'Review the business and identify one specific problem to discuss.';
+    if (overdue) action = `Complete the ${overdue} overdue follow-up${overdue > 1 ? 's' : ''} first.`;
+    else if (lead.status === 'proposal') action = 'Ask whether the proposal was reviewed and clarify the decision timeline.';
+    else if (lead.status === 'negotiation') action = 'Resolve the remaining objection and confirm the next decision step.';
+    else if (lead.status === 'qualified') action = 'Book a short discovery call and confirm needs, budget and decision-maker.';
+    else if (lead.status === 'contacted') action = 'Send a relevant follow-up based on the last conversation.';
+    else if (lead.status === 'new') action = 'Research the business and send a personalized first introduction.';
+    return { id: lead.id, name: lead.name, industry: lead.industry || 'Not specified', status: lead.status, score, fitScore: fit, estimatedValue: value, ageDays: Math.floor(ageDays), overdueFollowups: overdue, action, evidence: safeText(lead.need || lead.evidence || '', 400) };
+  }).sort((a, b) => b.score - a.score).slice(0, 12);
+
+  const base = {
+    mode: 'rules', generatedAt: current,
+    summary: { openLeads: openLeads.length, prioritized: scored.length, overdueFollowups: db.followups.filter(x => !x.done && Date.parse(x.dueAt) <= Date.now()).length },
+    priorities: scored,
+    dailyPlan: scored.slice(0, 3).map(x => ({ leadId: x.id, leadName: x.name, task: x.action })),
+    coaching: 'Priorities are based on saved lead status, fit score, estimated value, record recency and overdue follow-ups. Verify the business context before contacting anyone.'
+  };
+  if (scored.length && aiConfigured()) {
+    const ai = await askJson(
+      'You are a careful B2B sales coach. Use only supplied CRM facts. Never invent facts, contact details, customer intent, revenue, or guarantees. Return JSON with dailyPlan (array of objects with leadId, leadName, task), coaching (string), and opportunities (array of strings). Keep tasks specific, respectful and non-spammy.',
+      JSON.stringify({ leads: scored.slice(0, 8), company: COMPANY_NAME, targetMarket: 'Dental and local service businesses in Pune' })
+    );
+    if (ai?.data) {
+      const allowedIds = new Set(scored.map(x => x.id));
+      const dailyPlan = Array.isArray(ai.data.dailyPlan) ? ai.data.dailyPlan.filter(x => allowedIds.has(x.leadId)).slice(0, 5).map(x => ({ leadId: x.leadId, leadName: scored.find(y => y.id === x.leadId)?.name || '', task: safeText(x.task, 500) })) : base.dailyPlan;
+      return res.json({ ...base, mode: 'ai-assisted', dailyPlan, coaching: safeText(ai.data.coaching || base.coaching, 1000), opportunities: Array.isArray(ai.data.opportunities) ? ai.data.opportunities.slice(0, 5).map(x => safeText(x, 300)) : [], provider: ai.provider });
+    }
+  }
+  res.json(base);
+});
+
+// Generate a human-reviewed, lead-specific sales draft. No outbound message is sent.
+app.post('/api/sales/pitch', rateLimit({ windowMs: 10 * 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }), async (req, res) => {
+  const leadId = safeText(req.body?.leadId, 100);
+  if (!leadId) return res.status(400).json({ error: 'A lead ID is required.' });
+  const lead = db.leads.find(item => item.id === leadId);
+  if (!lead) return res.status(404).json({ error: 'Prospect not found in your CRM.' });
+  if (['won', 'lost'].includes(lead.status)) return res.status(409).json({ error: 'Sales drafts are available only for open prospects.' });
+
+  const context = {
+    businessName: safeText(lead.name, 160), industry: safeText(lead.industry, 100) || 'local business',
+    location: safeText(lead.location, 160), website: safeText(lead.website, 300),
+    statedNeed: safeText(lead.need, 700), verifiedEvidence: safeText(lead.evidence, 700),
+    currentStage: lead.status, contactName: safeText(lead.contact, 100),
+    company: COMPANY_NAME, senderLocation: COMPANY_CITY,
+    services: services
+  };
+  const fallback = {
+    whatsapp: `Hello ${context.contactName || 'there'}, I’m reaching out from ${COMPANY_NAME}. We help ${context.industry} businesses improve their digital enquiries and customer follow-up. I’d be happy to understand how ${context.businessName} currently handles new enquiries and share one or two relevant ideas. Would a brief 10-minute conversation this week be convenient?`,
+    emailSubject: `A practical growth idea for ${context.businessName}`,
+    emailBody: `Hello ${context.contactName || 'there'},\n\nI’m Shrikant from ${COMPANY_NAME}. We work on practical digital solutions for businesses, including websites, WhatsApp automation and CRM workflows.\n\nI’d like to understand how ${context.businessName} currently attracts and follows up with enquiries, then suggest only the improvements that are relevant to your workflow.\n\nWould you be open to a short 10-minute conversation?\n\nRegards,\nShrikant\n${COMPANY_NAME}`,
+    callOpener: `Hello, this is Shrikant from ${COMPANY_NAME}. Is this a convenient time for one quick question about how ${context.businessName} manages new customer enquiries?`,
+    objections: [
+      { objection: 'We already have someone handling this.', response: 'That makes sense. I’m not suggesting replacing what works. If useful, we can briefly review whether there are any gaps in enquiry response or follow-up.' },
+      { objection: 'Please share details first.', response: 'Certainly. Which area is most relevant right now: website enquiries, WhatsApp follow-up, or organising leads? I’ll send only the relevant details.' }
+    ],
+    nextFollowup: 'If there is no reply, wait 3–4 business days, then send one brief, relevant follow-up. Stop if they decline.'
+  };
+  let draft = fallback;
+  let mode = 'template';
+  let provider = '';
+  if (aiConfigured()) {
+    const ai = await askJson(
+      'You are a thoughtful B2B sales copywriter for a small Indian technology company. Create a concise, respectful and specific first-contact draft. Use only the supplied CRM facts. Do not invent clinic problems, technology stack, results, patient volumes, contact names, existing tools or buying intent. If no verified need is supplied, ask a discovery question instead of claiming a problem. No medical claims, guarantees, pressure, false urgency or deceptive personalization. Return JSON: whatsapp (under 650 characters), emailSubject (under 100 characters), emailBody (under 1200 characters), callOpener (under 350 characters), objections (2-3 objects with objection and response), nextFollowup (under 300 characters).',
+      JSON.stringify(context)
+    );
+    if (ai?.data) {
+      const data = ai.data;
+      draft = {
+        whatsapp: safeText(data.whatsapp, 650) || fallback.whatsapp,
+        emailSubject: safeText(data.emailSubject, 100) || fallback.emailSubject,
+        emailBody: safeText(data.emailBody, 1200) || fallback.emailBody,
+        callOpener: safeText(data.callOpener, 350) || fallback.callOpener,
+        objections: Array.isArray(data.objections) ? data.objections.slice(0, 3).map(item => ({ objection: safeText(item?.objection, 180), response: safeText(item?.response, 350) })).filter(item => item.objection && item.response) : fallback.objections,
+        nextFollowup: safeText(data.nextFollowup, 300) || fallback.nextFollowup
+      };
+      mode = 'ai-assisted'; provider = ai.provider || '';
+    }
+  }
+  res.json({ lead: { id: lead.id, name: lead.name }, mode, provider, generatedAt: now(), draft, disclaimer: 'Draft only. Verify every detail, personalize it using your real conversation, and obtain approval before sending. This endpoint never sends messages.' });
+});
 
 app.get('/api/leads', (req, res) => {
   const q = safeText(req.query.q, 120).toLowerCase();

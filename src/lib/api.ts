@@ -207,3 +207,20 @@ export const submitPublicEnquiry = (data: { name: string; email: string; phone: 
   call<{ ok: boolean; message: string }>('/public/lead-capture', { body: data, auth: false });
 export const startPublicCheckout = (data: { plan: string; name: string; email: string; phone: string }) =>
   call<{ ok: boolean; checkoutUrl: string; subscriptionId: string }>('/public/checkout', { body: data, auth: false });
+
+
+export type SalesIntelligence = {
+  mode: 'rules' | 'ai-assisted'; generatedAt: string;
+  summary: { openLeads: number; prioritized: number; overdueFollowups: number };
+  priorities: { id: string; name: string; industry: string; status: LeadStatus; score: number; fitScore: number; estimatedValue: number; ageDays: number; overdueFollowups: number; action: string; evidence: string }[];
+  dailyPlan: { leadId: string; leadName: string; task: string }[];
+  coaching: string; opportunities?: string[]; provider?: string;
+};
+export const getSalesIntelligence = () => call<SalesIntelligence>('/api/sales/intelligence', { method: 'POST', body: {} });
+export type SalesPitch = {
+  lead: { id: string; name: string }; mode: 'template' | 'ai-assisted'; provider?: string; generatedAt: string;
+  draft: { whatsapp: string; emailSubject: string; emailBody: string; callOpener: string; objections: { objection: string; response: string }[]; nextFollowup: string };
+  disclaimer: string;
+};
+export const generateSalesPitch = (leadId: string) => call<SalesPitch>('/api/sales/pitch', { method: 'POST', body: { leadId } });
+
