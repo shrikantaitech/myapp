@@ -678,3 +678,62 @@ app.listen(PORT, () => {
   void maybeScheduleAutopilot('startup');
   setInterval(() => void maybeScheduleAutopilot('scheduler'), 60_000).unref();
 });
+
+// Revenue desk: manual payment ledger, recurring service plans, and a deterministic first-response sales assistant.
+const ensureRevenue = () => {
+  db.payments ||= [];
+  db.subscriptions ||= [];
+  db.salesConversations ||= [];
+};
+const revenueSummary = () => {
+  ensureRevenue();
+  const paid = db.payments.filter(x => x.status === 'paid').reduce((s, x) => s + Number(x.amount || 0), 0);
+  const pending = db.payments.filter(x => x.status === 'pending').reduce((s, x) => s + Number(x.amount || 0), 0);
+  const activeMrr = db.subscriptions.filter(x => x.status === 'active' && x.billing === 'monthly').reduce((s, x) => s + Number(x.amount || 0), 0);
+  return { paid, pending, activeMrr, subscriptions: db.subscriptions.filter(x => x.status === 'active').length, overdue: db.payments.filter(x => x.status === 'pending' && x.dueAt && new Date(x.dueAt) < new Date()).length };
+};
+app.get('/api/revenue', (_req, res) => { ensureRevenue(); res.json({ summary: revenueSummary(), payments: db.payments, subscriptions: db.subscriptions }); });
+app.post('/api/revenue/payments', (req, res) => {
+  ensureRevenue(); const body = req.body || {};
+  const customer = safeText(body.customer, 120), amount = Number(body.amount);
+  if (!customer || !Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: 'Customer and a valid positive amount are required.' });
+  const item = { id: id(), customer, amount: Math.round(amount * 100) / 100, service: safeText(body.service, 120), status: body.status === 'paid' ? 'paid' : 'pending', dueAt: safeText(body.dueAt, 40), reference: safeText(body.reference, 120), createdAt: now(), paidAt: body.status === 'paid' ? now() : '' };
+  db.payments.unshift(item); save(); log('payment_recorded', { paymentId: item.id, amount: item.amount, status: item.status }); res.status(201).json({ payment: item, summary: revenueSummary() });
+});
+app.patch('/api/revenue/payments/:id', (req, res) => {
+  ensureRevenue(); const item = db.payments.find(x => x.id === req.params.id); if (!item) return res.status(404).json({ error: 'Payment not found.' });
+  if (['paid', 'pending', 'refunded', 'cancelled'].includes(req.body?.status)) { item.status = req.body.status; item.paidAt = item.status === 'paid' ? now() : ''; }
+  if (req.body?.reference !== undefined) item.reference = safeText(req.body.reference, 120);
+  save(); res.json({ payment: item, summary: revenueSummary() });
+});
+app.post('/api/revenue/subscriptions', (req, res) => {
+  ensureRevenue(); const body = req.body || {}; const customer = safeText(body.customer, 120), plan = safeText(body.plan, 120), amount = Number(body.amount);
+  if (!customer || !plan || !Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: 'Customer, plan and a valid amount are required.' });
+  const item = { id: id(), customer, plan, amount: Math.round(amount * 100) / 100, billing: body.billing === 'yearly' ? 'yearly' : 'monthly', status: 'active', startedAt: now(), nextBillingAt: safeText(body.nextBillingAt, 40), notes: safeText(body.notes, 300) };
+  db.subscriptions.unshift(item); save(); log('subscription_created', { subscriptionId: item.id, plan }); res.status(201).json({ subscription: item, summary: revenueSummary() });
+});
+app.patch('/api/revenue/subscriptions/:id', (req, res) => {
+  ensureRevenue(); const item = db.subscriptions.find(x => x.id === req.params.id); if (!item) return res.status(404).json({ error: 'Subscription not found.' });
+  if (['active', 'paused', 'cancelled'].includes(req.body?.status)) item.status = req.body.status;
+  if (req.body?.nextBillingAt !== undefined) item.nextBillingAt = safeText(req.body.nextBillingAt, 40);
+  save(); res.json({ subscription: item, summary: revenueSummary() });
+});
+app.post('/api/sales/assistant', (req, res) => {
+  ensureRevenue(); const message = safeText(req.body?.message, 1600); const customer = safeText(req.body?.customer, 120) || 'Website visitor';
+  if (!message) return res.status(400).json({ error: 'Enter the customer message first.' });
+  const text = message.toLowerCase();
+  const catalog = [
+    { keys: ['website', 'web development', 'website development'], service: 'Website Development', reply: 'We can help you build a fast, mobile-friendly business website with clear service pages and enquiry capture. To suggest the right scope, may I know your business type and whether you need a new website or a redesign?' },
+    { keys: ['whatsapp', 'automation', 'chatbot'], service: 'WhatsApp Automation', reply: 'We can set up WhatsApp enquiry handling, lead capture and follow-up workflows. Which process would you like to automate first: new enquiries, appointment booking or sales follow-ups?' },
+    { keys: ['crm', 'customer management', 'sales pipeline'], service: 'CRM Software', reply: 'We can configure a CRM around your sales process, customer records and follow-up stages. How many team members will use it, and what do you currently track in spreadsheets?' },
+    { keys: ['laundry', 'dry clean'], service: 'Laundry App', reply: 'We can develop a laundry workflow for orders, pickup and delivery, order status and customer updates. Do you already operate a laundry business, and do you need a customer app, an admin panel or both?' },
+    { keys: ['illaj', 'health app', 'clinic app'], service: 'Illaj Sathi AI App', reply: 'We can discuss an AI-enabled healthcare information product with clear safety boundaries and human review. What user problem are you aiming to solve? We do not position AI as a replacement for a clinician.' },
+    { keys: ['marketing', 'seo', 'social media', 'digital marketing'], service: 'Digital Marketing', reply: 'We can help with a measurable digital marketing plan covering local visibility, content and lead generation. Which outcome matters most right now: more calls, website enquiries or store visits?' }
+  ];
+  const match = catalog.find(x => x.keys.some(k => text.includes(k)));
+  const intent = /price|cost|budget|quote|quotation|rate/.test(text) ? 'pricing' : /demo|meeting|call|talk/.test(text) ? 'meeting' : match ? 'service' : 'general';
+  const reply = intent === 'pricing' ? `Thanks for your interest${match ? ` in ${match.service}` : ''}. Pricing depends on scope and integrations. Could you share the key features you need and your expected launch timeline? We will prepare a clear, itemised quotation.` : intent === 'meeting' ? 'Absolutely. Please share your preferred day and time, your time zone and a contact number/email. Our team will confirm the meeting.' : match?.reply || 'Thanks for contacting ShrikantAI Innovation. We build business websites, WhatsApp automation, CRM systems, laundry applications, Illaj Sathi AI solutions and digital marketing services. Could you briefly describe your business and the result you want to achieve?';
+  const record = { id: id(), customer, message, reply, service: match?.service || '', intent, createdAt: now(), reviewed: false };
+  db.salesConversations.unshift(record); db.salesConversations = db.salesConversations.slice(0, 200); save();
+  res.json({ conversation: record, disclaimer: 'Suggested draft only. A human must review it before sending. This assistant does not diagnose, promise pricing or send messages automatically.' });
+});
