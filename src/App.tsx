@@ -11,6 +11,7 @@ import Growth from './Growth';
 import Social from './Social';
 import Outreach, { WaBadge, WaActions } from './Outreach';
 import RevenueDesk from './RevenueDesk';
+import PublicGrowth from './PublicGrowth';
 
 type Tab = 'overview' | 'discover' | 'leads' | 'insights' | 'outreach' | 'social' | 'more' | 'autopilot' | 'proposals' | 'followups' | 'revenue';
 type Bootstrap = { company: string; city: string; services: string[]; counts: { leads: number; qualified: number; proposals: number; followupsDue: number; won: number; pipelineValue: number }; activity: { id: string; event: string; at: string; name?: string; leadId?: string }[]; outreach?: OutreachSummary; marketPresets?: MarketPreset[] };
@@ -61,6 +62,7 @@ export default function App() {
   }, [service, proposalService, waLang]);
   useEffect(() => { if (authed) refresh().catch(e => { setError(e.message); if (e.message.includes('Session expired')) { logout(); setAuthed(false); } }); }, [authed, refresh]);
   const counts = bootstrap?.counts;
+  if (window.location.pathname === '/start' || window.location.pathname === '/plans') return <PublicGrowth />;
   const filteredLeads = useMemo(() => leads.filter(l => (filter === 'all' || l.status === filter) && (waFilter === 'all' || (waFilter === 'ready' ? (l.wa?.status === 'confirmed' || l.wa?.status === 'likely') : waFilter === 'none' ? !(l.wa?.status === 'confirmed' || l.wa?.status === 'likely') : l.wa?.stage === waFilter)) && [l.name,l.industry,l.location,l.need].join(' ').toLowerCase().includes(query.toLowerCase())), [leads, filter, query, waFilter]);
   const act = async (fn: () => Promise<unknown>, success: string, reload = true) => {
     setBusy(true); setError(''); setNotice('');

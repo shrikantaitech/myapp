@@ -24,7 +24,9 @@ const {
   DATA_DIR = path.join(process.cwd(), 'data'), COMPANY_NAME = 'ShrikantAI Innovation',
   COMPANY_CITY = 'Pune, Maharashtra, India',
   COMPANY_SERVICES = 'Website Development, WhatsApp Automation, CRM Software, Laundry App, Illaj Sathi AI App, Digital Marketing',
-  SUPABASE_URL = '', SUPABASE_SERVICE_ROLE_KEY = ''
+  SUPABASE_URL = '', SUPABASE_SERVICE_ROLE_KEY = '',
+  RAZORPAY_KEY_ID = '', RAZORPAY_KEY_SECRET = '', RAZORPAY_WEBHOOK_SECRET = '',
+  RAZORPAY_PLAN_STARTER_MONTHLY = '', RAZORPAY_PLAN_GROWTH_MONTHLY = '', RAZORPAY_PLAN_SCALE_MONTHLY = ''
 } = process.env;
 
 if (!JWT_SECRET || !ADMIN_USER || !ADMIN_HASH) {
@@ -133,6 +135,67 @@ const auth = (req, res, next) => {
     next();
   } catch { res.status(401).json({ error: 'Session expired. Please sign in again.' }); }
 };
+// Public client acquisition and SaaS checkout endpoints. These are intentionally
+// outside /api auth so prospective customers can enquire and subscribe.
+const publicPlans = [
+  { id: 'starter', name: 'Starter', price: 2999, cycle: 'monthly', description: 'A simple digital foundation for a growing business.', features: ['Business CRM workspace', 'Lead capture & pipeline', 'Monthly performance review'] },
+  { id: 'growth', name: 'Growth', price: 5999, cycle: 'monthly', description: 'Consistent lead follow-up and customer operations.', features: ['Everything in Starter', 'WhatsApp-ready follow-up workflows', 'Sales & revenue dashboard'] },
+  { id: 'scale', name: 'Scale', price: 11999, cycle: 'monthly', description: 'A connected operating system for an ambitious team.', features: ['Everything in Growth', 'Advanced workflow setup', 'Priority implementation support'] }
+];
+const razorpayPlanIds = { starter: RAZORPAY_PLAN_STARTER_MONTHLY, growth: RAZORPAY_PLAN_GROWTH_MONTHLY, scale: RAZORPAY_PLAN_SCALE_MONTHLY };
+app.get('/public/plans', (_req, res) => res.json({ plans: publicPlans, checkoutConfigured: Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET && Object.values(razorpayPlanIds).every(Boolean)) }));
+app.post('/public/lead-capture', rateLimit({ windowMs: 10 * 60_000, limit: 6, standardHeaders: 'draft-7', legacyHeaders: false }), (req, res) => {
+  const b = req.body || {};
+  if (safeText(b.website, 180)) return res.status(400).json({ error: 'Invalid enquiry.' }); // honeypot
+  const name = safeText(b.name, 160), email = safeText(b.email, 180).toLowerCase(), phone = safeText(b.phone, 40);
+  if (!name || (!email && !phone) || b.consent !== true || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return res.status(400).json({ error: 'Please provide your name and a valid email or phone number.' });
+  db.leads ||= [];
+  const duplicate = db.leads.find(x => (email && x.email?.toLowerCase() === email) || (phone && x.phone === phone));
+  if (duplicate) return res.status(200).json({ ok: true, message: 'Your enquiry is already with our team. We will follow up shortly.' });
+  const lead = { id: id(), name, website: '', industry: safeText(b.industry, 100), location: safeText(b.location, 160) || 'India', contact: safeText(b.contact, 120), email, phone, need: safeText(b.need, 1000), evidence: '', sourceUrl: 'Public ShrikantAI enquiry page', fitScore: 65, estimatedValue: 0, status: 'new', notes: `Inbound enquiry · ${safeText(b.service, 120) || 'General'} · Consent: ${b.consent === true ? 'yes' : 'not recorded'}`, leadSource: 'public_website', createdAt: now(), updatedAt: now() };
+  ensureWhatsapp(lead); ensureOutreach(lead); db.leads.unshift(lead); log('public_enquiry_received', { leadId: lead.id, service: safeText(b.service, 120) }); save();
+  res.status(201).json({ ok: true, message: 'Thank you. Your enquiry has been sent to ShrikantAI Innovation.' });
+});
+app.post('/public/checkout', rateLimit({ windowMs: 10 * 60_000, limit: 8, standardHeaders: 'draft-7', legacyHeaders: false }), async (req, res) => {
+  const b = req.body || {}, plan = publicPlans.find(x => x.id === safeText(b.plan, 30));
+  const email = safeText(b.email, 180), phone = safeText(b.phone, 40), customer = safeText(b.name, 120);
+  if (!plan || !customer || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Choose a plan and enter your name and valid email.' });
+  if (!RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET || !razorpayPlanIds[plan.id]) return res.status(503).json({ error: 'Online subscription checkout is not configured yet. Please send an enquiry and our team will help you activate the plan.' });
+  try {
+    const authHeader = Buffer.from(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`).toString('base64');
+    const response = await fetch('https://api.razorpay.com/v1/subscriptions', { method: 'POST', headers: { Authorization: `Basic ${authHeader}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ plan_id: razorpayPlanIds[plan.id], total_count: 120, quantity: 1, customer_notify: 1, notes: { customer, email, phone, local_plan: plan.id, company: COMPANY_NAME } }) });
+    const result = await response.json();
+    if (!response.ok) return res.status(502).json({ error: result.error?.description || 'Could not create a subscription. Please try again.' });
+    ensureRevenue();
+    db.subscriptions.unshift({ id: id(), customer, email, phone, plan: plan.name, planKey: plan.id, amount: plan.price, billing: 'monthly', status: 'pending', startedAt: now(), nextBillingAt: '', notes: 'Awaiting customer authorisation in Razorpay', provider: 'razorpay', providerSubscriptionId: result.id, shortUrl: result.short_url || '' });
+    save(); log('subscription_checkout_created', { providerSubscriptionId: result.id, plan: plan.id });
+    res.status(201).json({ ok: true, checkoutUrl: result.short_url, subscriptionId: result.id });
+  } catch (error) { res.status(502).json({ error: 'Payment provider is temporarily unavailable. Please try again.' }); }
+});
+app.post('/public/razorpay-webhook', (req, res) => {
+  if (!RAZORPAY_WEBHOOK_SECRET) return res.status(503).json({ error: 'Webhook secret is not configured.' });
+  const signature = req.headers['x-razorpay-signature'];
+  const expected = crypto.createHmac('sha256', RAZORPAY_WEBHOOK_SECRET).update(req.rawBody || Buffer.from('')).digest('hex');
+  const a = Buffer.from(String(signature || '')), b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'Invalid webhook signature.' });
+  const event = req.body?.event, entity = req.body?.payload?.subscription?.entity, payment = req.body?.payload?.payment?.entity;
+  const providerId = entity?.id || payment?.subscription_id;
+  ensureRevenue();
+  const sub = db.subscriptions.find(x => x.providerSubscriptionId === providerId);
+  if (sub && ['subscription.activated', 'subscription.charged', 'subscription.paused', 'subscription.halted', 'subscription.cancelled'].includes(event)) {
+    if (event === 'subscription.activated' || event === 'subscription.charged') sub.status = 'active';
+    if (event === 'subscription.paused' || event === 'subscription.halted') sub.status = 'paused';
+    if (event === 'subscription.cancelled') sub.status = 'cancelled';
+    if (entity?.current_end) sub.nextBillingAt = new Date(entity.current_end * 1000).toISOString();
+    if (event === 'subscription.charged' && payment) {
+      const paymentId = payment.id;
+      if (!db.payments.some(x => x.reference === paymentId)) db.payments.unshift({ id: id(), customer: sub.customer, amount: Number(payment.amount || 0) / 100, service: `${sub.plan} subscription`, status: 'paid', dueAt: '', reference: paymentId, createdAt: now(), paidAt: now(), provider: 'razorpay' });
+    }
+    save(); log('subscription_webhook_processed', { event, providerSubscriptionId: providerId });
+  }
+  res.json({ ok: true });
+});
+
 app.use('/api', auth);
 
 app.get('/api/bootstrap', (_req, res) => {
@@ -689,7 +752,7 @@ const revenueSummary = () => {
   ensureRevenue();
   const paid = db.payments.filter(x => x.status === 'paid').reduce((s, x) => s + Number(x.amount || 0), 0);
   const pending = db.payments.filter(x => x.status === 'pending').reduce((s, x) => s + Number(x.amount || 0), 0);
-  const activeMrr = db.subscriptions.filter(x => x.status === 'active' && x.billing === 'monthly').reduce((s, x) => s + Number(x.amount || 0), 0);
+  const activeMrr = db.subscriptions.filter(x => x.status === 'active').reduce((s, x) => s + Number(x.amount || 0) / (x.billing === 'yearly' ? 12 : 1), 0);
   return { paid, pending, activeMrr, subscriptions: db.subscriptions.filter(x => x.status === 'active').length, overdue: db.payments.filter(x => x.status === 'pending' && x.dueAt && new Date(x.dueAt) < new Date()).length };
 };
 app.get('/api/revenue', (_req, res) => { ensureRevenue(); res.json({ summary: revenueSummary(), payments: db.payments, subscriptions: db.subscriptions }); });

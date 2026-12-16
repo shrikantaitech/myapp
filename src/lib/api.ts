@@ -150,7 +150,7 @@ export const startAutoReel = (idea: string, language: 'mr' | 'hi' | 'en') =>
 export const autoReelStatus = (jobId: string) => call<AutoReelState>(`/api/social/video/auto/${encodeURIComponent(jobId)}`);
 
 export type RevenuePayment = { id: string; customer: string; amount: number; service: string; status: 'paid'|'pending'|'refunded'|'cancelled'; dueAt: string; reference: string; createdAt: string; paidAt: string };
-export type RevenueSubscription = { id: string; customer: string; plan: string; amount: number; billing: 'monthly'|'yearly'; status: 'active'|'paused'|'cancelled'; startedAt: string; nextBillingAt: string; notes: string };
+export type RevenueSubscription = { id: string; customer: string; plan: string; amount: number; billing: 'monthly'|'yearly'; status: 'active'|'paused'|'cancelled'|'pending'; startedAt: string; nextBillingAt: string; notes: string; email?: string; phone?: string; provider?: string; providerSubscriptionId?: string; shortUrl?: string };
 export type RevenueData = { summary: { paid: number; pending: number; activeMrr: number; subscriptions: number; overdue: number }; payments: RevenuePayment[]; subscriptions: RevenueSubscription[] };
 export const getRevenue = () => call<RevenueData>('/api/revenue');
 export const addRevenuePayment = (data: Partial<RevenuePayment>) => call<{ payment: RevenuePayment }>('/api/revenue/payments', { body: data });
@@ -158,3 +158,11 @@ export const updateRevenuePayment = (id: string, status: RevenuePayment['status'
 export const addRevenueSubscription = (data: Partial<RevenueSubscription>) => call<{ subscription: RevenueSubscription }>('/api/revenue/subscriptions', { body: data });
 export const updateRevenueSubscription = (id: string, status: RevenueSubscription['status']) => call<{ subscription: RevenueSubscription }>(`/api/revenue/subscriptions/${id}`, { method: 'PATCH', body: { status } });
 export const askSalesAssistant = (customer: string, message: string) => call<{ conversation: { reply: string; service: string; intent: string }; disclaimer: string }>('/api/sales/assistant', { body: { customer, message } });
+
+// Public-facing acquisition funnel and SaaS subscription checkout.
+export type PublicPlan = { id: string; name: string; price: number; cycle: string; description: string; features: string[] };
+export const getPublicPlans = () => call<{ plans: PublicPlan[]; checkoutConfigured: boolean }>('/public/plans', { auth: false });
+export const submitPublicEnquiry = (data: { name: string; email: string; phone: string; industry: string; location: string; service: string; need: string; consent: boolean; website?: string }) =>
+  call<{ ok: boolean; message: string }>('/public/lead-capture', { body: data, auth: false });
+export const startPublicCheckout = (data: { plan: string; name: string; email: string; phone: string }) =>
+  call<{ ok: boolean; checkoutUrl: string; subscriptionId: string }>('/public/checkout', { body: data, auth: false });
