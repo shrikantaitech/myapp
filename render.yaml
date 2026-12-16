@@ -1,0 +1,93 @@
+# ShrikantAI: React frontend + Node API + Python video engine
+# Deploy all three services from this repository using Render Blueprint.
+services:
+  - type: web
+    name: shrikantai-video-engine
+    runtime: docker
+    rootDir: video-engine
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: 8001
+      - key: VIDEO_OUTPUT_DIR
+        value: /tmp/video-output
+      - key: VIDEO_WORK_DIR
+        value: /tmp/video-work
+      - key: VIDEO_WIDTH
+        value: 540
+      - key: VIDEO_FPS
+        value: 24
+      - key: VIDEO_PRESET
+        value: ultrafast
+      - key: VIDEO_TIMEOUT
+        value: 420
+      - key: VIDEO_ENGINE_PUBLIC_URL
+        fromService:
+          name: shrikantai-video-engine
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
+
+  - type: web
+    name: shrikantai-api
+    runtime: node
+    rootDir: server
+    plan: free
+    region: singapore
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_USER
+        sync: false
+      - key: ADMIN_HASH
+        sync: false
+      - key: PORT
+        value: 10000
+      - key: DATA_DIR
+        value: /tmp/shrikantai-data
+      - key: VIDEO_ENGINE_HOSTPORT
+        fromService:
+          name: shrikantai-video-engine
+          type: web
+          property: hostport
+      - key: VIDEO_ENGINE_PUBLIC_URL
+        fromService:
+          name: shrikantai-video-engine
+          type: web
+          envVarKey: VIDEO_ENGINE_PUBLIC_URL
+      - key: FRONTEND_ORIGIN
+        fromService:
+          name: shrikantai-web
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: COMPANY_NAME
+        value: ShrikantAI Innovation
+      - key: COMPANY_CITY
+        value: Pune, Maharashtra, India
+
+  - type: web
+    name: shrikantai-web
+    runtime: static
+    rootDir: .
+    plan: free
+    region: singapore
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - key: VITE_API_URL
+        fromService:
+          name: shrikantai-api
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL

@@ -20,7 +20,7 @@ import { serpBusinesses } from './serp.js';
 
 const {
   JWT_SECRET, ADMIN_USER, ADMIN_HASH,
-  ALLOWED_ORIGINS = '', PORT = 8080,
+  ALLOWED_ORIGINS = '', FRONTEND_ORIGIN = '', PORT = 8080,
   DATA_DIR = path.join(process.cwd(), 'data'), COMPANY_NAME = 'ShrikantAI Innovation',
   COMPANY_CITY = 'Pune, Maharashtra, India',
   COMPANY_SERVICES = 'AI Agents & Business Automation, Custom Software Development, Web & Mobile App Development, Healthcare Technology Solutions, WhatsApp & CRM Automation, AI Consulting & Integration',
@@ -34,7 +34,7 @@ if (!JWT_SECRET || !ADMIN_USER || !ADMIN_HASH) {
 
 const allowedOrigins = new Set([
   'http://localhost', 'https://localhost', 'capacitor://localhost',
-  'http://localhost:5173', ...ALLOWED_ORIGINS.split(',').map(x => x.trim()).filter(Boolean)
+  'http://localhost:5173', ...ALLOWED_ORIGINS.split(',').map(x => x.trim()).filter(Boolean), FRONTEND_ORIGIN.trim()
 ]);
 const app = express();
 app.disable('x-powered-by');

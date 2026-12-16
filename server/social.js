@@ -13,7 +13,7 @@ const LINK = 'https://shrikantaitech.github.io/contact.html';
 const CTA = 'Free 30-minute enquiry audit: DM "AUDIT" or WhatsApp +91 7066100748';
 
 // Python Video Engine is a separate, self-hostable service. No paid video API is required.
-const VIDEO_ENGINE_URL = (process.env.VIDEO_ENGINE_URL || '').replace(/\/$/, '');
+const VIDEO_ENGINE_URL = (process.env.VIDEO_ENGINE_URL || (process.env.VIDEO_ENGINE_HOSTPORT ? `http://${process.env.VIDEO_ENGINE_HOSTPORT}` : '')).replace(/\/$/, '');
 const VIDEO_ENGINE_PUBLIC_URL = (process.env.VIDEO_ENGINE_PUBLIC_URL || '').replace(/\/$/, '');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
