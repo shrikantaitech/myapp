@@ -64,6 +64,7 @@ class TextVideoRequest(BaseModel):
     prompt: str = Field(min_length=5, max_length=1200)
     script: str = Field(default="", max_length=3000)
     cta: str = Field(default="", max_length=60)
+    style: int = Field(default=-1, ge=-1, le=100_000_000)         # look seed: same number = same look, -1 = random
 
 
 class VoicedScene(BaseModel):
@@ -76,6 +77,7 @@ class VoicedRequest(BaseModel):
     scenes: list[VoicedScene] = Field(min_length=1, max_length=10)
     cta: str = Field(default="", max_length=60)
     lang: str = Field(default="mr", pattern="^(mr|hi|en)$")
+    style: int = Field(default=-1, ge=-1, le=100_000_000)         # look seed: same number = same look, -1 = random
 
 
 # --------------------------------------------------------------------------- fonts
@@ -145,6 +147,75 @@ PALETTES = [
 ]
 
 
+# Several different looks, so reels from one account do not all look like the same template.
+# mode "glow": drifting light blobs. "flat": solid colour with bold geometric shapes. "paper": light, print-like, dark text.
+def _pal(mode, top, bot, blobs, accent, ink=None, alpha=0.85):
+    dark = ink is None
+    return {"mode": mode, "top": top, "bot": bot, "blobs": blobs, "accent": accent, "ink": ink, "alpha": alpha,
+            "bar": (255, 255, 255) if dark else ink, "ring": (255, 255, 255) if dark else ink}
+
+
+STYLES = [
+    {"name": "glow", "pals": PALETTES},
+    {"name": "pop", "pals": [
+        _pal("flat", (255, 214, 10), (255, 190, 30), [(255, 255, 255), (255, 150, 40), (255, 236, 120)], (214, 30, 60), ink=(16, 22, 56)),
+        _pal("flat", (26, 86, 219), (18, 60, 170), [(10, 30, 100), (60, 120, 240), (255, 122, 26)], (255, 214, 10)),
+        _pal("flat", (255, 106, 61), (240, 70, 60), [(120, 20, 40), (200, 40, 80), (255, 150, 60)], (255, 244, 150)),
+        _pal("flat", (16, 185, 129), (5, 150, 105), [(4, 80, 60), (12, 120, 90), (20, 170, 200)], (255, 244, 150)),
+    ]},
+    {"name": "paper", "pals": [
+        _pal("paper", (250, 246, 238), (244, 238, 226), [(255, 203, 164), (190, 215, 255), (255, 226, 150)], (210, 40, 70), ink=(20, 26, 58), alpha=0.95),
+        _pal("paper", (236, 247, 242), (226, 241, 235), [(167, 225, 205), (255, 230, 170), (200, 215, 255)], (0, 120, 90), ink=(16, 40, 44), alpha=0.95),
+        _pal("paper", (236, 243, 255), (226, 235, 252), [(170, 200, 255), (255, 210, 180), (220, 200, 255)], (200, 50, 60), ink=(18, 24, 70), alpha=0.95),
+    ]},
+    {"name": "midnight", "pals": [
+        _pal("flat", (10, 16, 40), (14, 24, 64), [(36, 58, 140), (255, 122, 26), (20, 160, 200)], (255, 200, 60), alpha=0.8),
+        _pal("flat", (24, 10, 40), (44, 14, 64), [(120, 40, 160), (255, 90, 120), (60, 60, 200)], (255, 214, 90), alpha=0.8),
+        _pal("flat", (6, 32, 38), (8, 52, 58), [(14, 120, 120), (255, 180, 60), (40, 90, 200)], (255, 224, 110), alpha=0.8),
+    ]},
+]
+
+# Soundtrack moods (chord / bass / drum pattern), so the music differs from reel to reel.
+MOODS = [
+    {"roots": [55.0, 43.65, 65.41, 49.0], "chords": [(220.0, 261.63, 329.63), (174.61, 220.0, 261.63), (261.63, 329.63, 392.0), (196.0, 246.94, 293.66)],
+     "pat": [0, 1, 2, 3, 2, 1, 0, 1], "kick": "four"},
+    {"roots": [49.0, 55.0, 41.2, 61.74], "chords": [(196.0, 246.94, 293.66), (220.0, 261.63, 329.63), (164.81, 207.65, 246.94), (246.94, 293.66, 370.0)],
+     "pat": [0, 2, 1, 2, 0, 2, 3, 2], "kick": "half"},
+    {"roots": [58.27, 43.65, 51.91, 65.41], "chords": [(233.08, 277.18, 349.23), (174.61, 220.0, 261.63), (207.65, 261.63, 311.13), (261.63, 311.13, 392.0)],
+     "pat": [2, 1, 0, 1, 2, 3, 2, 1], "kick": "four"},
+    {"roots": [61.74, 46.25, 55.0, 41.2], "chords": [(246.94, 311.13, 369.99), (185.0, 233.08, 277.18), (220.0, 277.18, 329.63), (164.81, 207.65, 246.94)],
+     "pat": [0, 1, 2, 1, 3, 2, 1, 0], "kick": "syncop"},
+]
+
+_VOICE_POOL = {
+    "mr": ["mr-IN-AarohiNeural", "mr-IN-ManoharNeural"],
+    "hi": ["hi-IN-SwaraNeural", "hi-IN-MadhurNeural"],
+    "en": ["en-IN-NeerjaNeural", "en-IN-PrabhatNeural"],
+}
+
+
+class Look:
+    """Everything that makes one reel look and sound different from another, decided from one seed."""
+
+    def __init__(self, seed, lang="mr"):
+        if seed is None or seed < 0:
+            seed = int.from_bytes(os.urandom(4), "big") % 1_000_000
+        self.seed = int(seed)
+        rng = np.random.default_rng(self.seed)
+        self.style = STYLES[self.seed % len(STYLES)]  # neighbouring seeds always get different styles
+        self.offset = int(rng.integers(0, len(self.style["pals"])))
+        self.mood = MOODS[int(rng.integers(0, len(MOODS)))]
+        pool = _VOICE_POOL.get(lang, _VOICE_POOL["mr"])
+        self.voice = os.getenv(f"EDGE_VOICE_{lang.upper()}") or pool[(self.seed // len(STYLES)) % len(pool)]
+        self.rate = ["-4%", "+0%", "+4%"][int(rng.integers(0, 3))]
+        self.pitch = ["-2Hz", "+0Hz", "+2Hz"][int(rng.integers(0, 3))]
+        self.icon_shift = int(rng.integers(0, 3))
+
+    def pal(self, i):
+        pals = self.style["pals"]
+        return pals[(i + self.offset) % len(pals)]
+
+
 # --------------------------------------------------------------------------- background
 
 LW, LH = max(W // 8, 8), max(H // 8, 8)
@@ -167,10 +238,21 @@ class Background:
 
     def __init__(self, pal, seed):
         self.pal = pal
+        self.mode = pal.get("mode", "glow")
         self.grad = make_gradient(pal)
         rng = np.random.default_rng(seed)
+        self.shapes = []
+        if self.mode != "glow":
+            for col in pal["blobs"]:
+                self.shapes.append({
+                    "col": np.array(col, np.float32), "a": float(pal.get("alpha", 0.85)) * rng.uniform(0.7, 1.0),
+                    "r": rng.uniform(0.16, 0.34), "cx": rng.uniform(0.0, 1.0) * (W / H), "cy": rng.uniform(0.1, 0.9),
+                    "ax": rng.uniform(0.08, 0.2), "ay": rng.uniform(0.06, 0.16),
+                    "wx": rng.uniform(0.25, 0.6), "wy": rng.uniform(0.25, 0.6),
+                    "px": rng.uniform(0, 6.28), "py": rng.uniform(0, 6.28),
+                })
         self.blobs = []
-        for k, col in enumerate(pal["blobs"]):
+        for k, col in enumerate(pal["blobs"] if self.mode == "glow" else []):
             self.blobs.append({
                 "col": np.array(col, np.float32),
                 "ax": rng.uniform(0.15, 0.32), "ay": rng.uniform(0.18, 0.34),
@@ -189,6 +271,15 @@ class Background:
 
     def render(self, t, pulse):
         img = self.grad.copy()
+        if self.mode != "glow":
+            for sh in self.shapes:
+                cx = sh["cx"] + sh["ax"] * math.sin(sh["wx"] * t + sh["px"]) * (W / H)
+                cy = sh["cy"] + sh["ay"] * math.cos(sh["wy"] * t + sh["py"])
+                d = np.sqrt((XX - cx) ** 2 + (YY - cy) ** 2)
+                g = (np.clip((sh["r"] - d) / 0.012, 0, 1) * sh["a"])[..., None]
+                img = img * (1 - g) + sh["col"] * g
+            img *= 1.0 + 0.04 * pulse
+            return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8), "RGB")
         for b in self.blobs:
             bx = b["cx"] + b["ax"] * math.sin(b["wx"] * t + b["px"]) * (W / H)
             by = b["cy"] + b["ay"] * math.cos(b["wy"] * t + b["py"])
@@ -263,10 +354,10 @@ class Item:
 
 
 class Scene:
-    def __init__(self, kind, start, dur, pal, index):
+    def __init__(self, kind, start, dur, pal, index, seed=0):
         self.kind, self.start, self.dur, self.pal, self.index = kind, start, dur, pal, index
         self.words = []
-        self.bg = Background(pal, seed=100 + index * 13)
+        self.bg = Background(pal, seed=100 + index * 13 + seed * 7)
         self.drift = (0.5 + 0.06 * math.sin(index * 2.1), 0.5 + 0.05 * math.cos(index * 1.7))
 
     @property
@@ -329,9 +420,102 @@ def layout_text_scene(scene, text, first, voice_dur=0.0):
         cy = top + li * line_h + line_h / 2
         for i in line:
             accent = scene.pal["accent"]
-            sp, adv, pad = text_sprite(words[i], size, fill=accent if i in hi else (255, 255, 255))
+            ink = scene.pal.get("ink")
+            base = ink or (255, 255, 255)
+            sp, adv, pad = text_sprite(words[i], size, fill=accent if i in hi else base,
+                                       stroke=(ink or (14, 10, 40)), shadow=ink is None, stroke_div=30 if ink else 11)
             scene.words.append(Word(sp, x + adv / 2, cy, t0s[i]))
             x += widths[i] + space
+
+
+# --------------------------------------------------------------------------- pictograms
+
+ICON_WORDS = [
+    ("rupee", ["₹", "पैसे", "पैसा", "महाग", "cost", "price", "sales", "विक्री", "नुकसान", "loss", "हिशोब", "रुपये", "बिल", "कमाई"]),
+    ("moon", ["रात्री", "रात", "night", "झोप", "24"]),
+    ("gift", ["फ्री", "free", "ऑफर", "offer", "audit", "ऑडिट"]),
+    ("chat", ["whatsapp", "मेसेज", "message", "संदेश", "dm", "instagram", "chat", "मैसेज"]),
+    ("clock", ["वेळ", "time", "तास", "minute", "मिनिट", "सेकंद", "मिनट", "घंटे"]),
+    ("person", ["ग्राहक", "customer", "patient", "रुग्ण", "donor", "क्लायंट", "पेशंट"]),
+    ("question", ["?", "कसे", "कसा", "कुठे", "कोण", "how"]),
+    ("check", ["सेट", "सोपा", "आपोआप", "auto", "done", "मिळ", "सेव्ह", "तयार"]),
+]
+ICON_DEFAULTS = ["bolt", "check", "chat"]
+
+
+def pick_icon(text, index, shift):
+    low = text.lower()
+    for kind, keys in ICON_WORDS:
+        if any(k in low for k in keys):
+            return kind
+    return ICON_DEFAULTS[(index + shift) % len(ICON_DEFAULTS)]
+
+
+@lru_cache(maxsize=48)
+def make_icon(kind, size, fill, glyph):
+    """A round badge with a simple drawn symbol. Drawn big, then shrunk, so the edges are smooth."""
+    c = size * 3
+    k = c / 100.0
+    P = lambda *v: [x * k for x in v]
+    disc_col = tuple(fill) + (255,)
+    gcol = tuple(glyph) + (255,)
+    g = Image.new("RGBA", (c, c), (0, 0, 0, 0))
+    d = ImageDraw.Draw(g)
+    lw = int(7 * k)
+    if kind == "chat":
+        d.rounded_rectangle(P(20, 26, 80, 64), radius=int(10 * k), fill=gcol)
+        d.polygon(P(34, 62, 30, 80, 52, 62), fill=gcol)
+        for cx in (36, 50, 64):
+            d.ellipse(P(cx - 4.5, 40.5, cx + 4.5, 49.5), fill=disc_col)
+    elif kind == "moon":
+        d.ellipse(P(26, 22, 74, 70), fill=gcol)
+        d.ellipse(P(40, 14, 88, 62), fill=disc_col)
+        d.ellipse(P(66, 62, 72, 68), fill=gcol)
+        d.ellipse(P(74, 46, 79, 51), fill=gcol)
+    elif kind == "rupee":
+        d.line(P(32, 30, 68, 30), fill=gcol, width=lw)
+        d.line(P(32, 44, 68, 44), fill=gcol, width=lw)
+        d.arc(P(24, 30, 62, 58), start=270, end=90, fill=gcol, width=lw)
+        d.line(P(40, 56, 64, 80), fill=gcol, width=lw)
+    elif kind == "person":
+        d.ellipse(P(37, 22, 63, 48), fill=gcol)
+        d.ellipse(P(24, 54, 76, 108), fill=gcol)
+    elif kind == "question":
+        f = ImageFont.truetype(font_path(), int(70 * k)) if font_path() else ImageFont.load_default()
+        d.text((c / 2, c / 2 + 3 * k), "?", font=f, fill=gcol, anchor="mm")
+    elif kind == "gift":
+        d.rectangle(P(26, 46, 74, 78), fill=gcol)
+        d.rectangle(P(22, 36, 78, 48), fill=gcol)
+        d.rectangle(P(47, 36, 53, 78), fill=disc_col)
+        d.ellipse(P(32, 20, 50, 38), outline=gcol, width=int(5 * k))
+        d.ellipse(P(50, 20, 68, 38), outline=gcol, width=int(5 * k))
+    elif kind == "clock":
+        d.ellipse(P(24, 24, 76, 76), outline=gcol, width=lw)
+        d.line(P(50, 50, 50, 34), fill=gcol, width=int(5 * k))
+        d.line(P(50, 50, 62, 57), fill=gcol, width=int(5 * k))
+    elif kind == "bolt":
+        d.polygon(P(56, 16, 30, 54, 47, 54, 41, 84, 70, 44, 53, 44), fill=gcol)
+    else:  # check
+        pts = P(28, 52, 44, 68, 74, 32)
+        d.line(pts, fill=gcol, width=int(10 * k))
+        for x, y in zip(pts[0::2], pts[1::2]):
+            r = 5 * k
+            d.ellipse((x - r, y - r, x + r, y + r), fill=gcol)
+    mask = Image.new("L", (c, c), 0)
+    ImageDraw.Draw(mask).ellipse(P(4, 4, 96, 96), fill=255)
+    out = Image.new("RGBA", (c, c), (0, 0, 0, 0))
+    out.paste(Image.new("RGBA", (c, c), disc_col), (0, 0), mask)
+    out.alpha_composite(Image.composite(g, Image.new("RGBA", (c, c), (0, 0, 0, 0)), mask))
+    return out.resize((size, size), Image.LANCZOS)
+
+
+def add_icon(scene, text, look):
+    pal = scene.pal
+    fill = pal["accent"]
+    lum = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2]
+    glyph = (20, 26, 58) if lum > 150 else (255, 255, 255)
+    kind = pick_icon(text, scene.index, look.icon_shift)
+    scene.words.insert(0, Word(make_icon(kind, int(W * 0.19), tuple(fill), glyph), W / 2, H * 0.165, 0.04))
 
 
 # --------------------------------------------------------------------------- timeline
@@ -353,8 +537,9 @@ def beats_for(n_words):
     return int(min(max(3, round((1.0 + 0.30 * n_words) / BEAT)), 10))
 
 
-def build_timeline(lines, cta, voices=None):
+def build_timeline(lines, cta, voices=None, look=None):
     """voices: optional list (same length as lines) of float32 mono arrays at SR, or None entries."""
+    look = look or Look(-1)
     scenes, t = [], 0.0
     for i, line in enumerate(lines):
         v = voices[i] if voices else None
@@ -364,12 +549,13 @@ def build_timeline(lines, cta, voices=None):
         else:
             vdur = 0.0
             dur = beats_for(len(line.split())) * BEAT
-        sc = Scene("text", t, dur, PALETTES[i % len(PALETTES)], i)
+        sc = Scene("text", t, dur, look.pal(i), i, look.seed)
         sc.voice = v if vdur else None
         layout_text_scene(sc, line, first=(i == 0), voice_dur=vdur)
+        add_icon(sc, line, look)
         scenes.append(sc)
         t += dur
-    end = Scene("cta", t, 5 * BEAT, PALETTES[1], len(lines))
+    end = Scene("cta", t, 5 * BEAT, PALETTES[1], len(lines), look.seed)
     end.voice = None
     layout_cta_scene(end, cta)
     scenes.append(end)
@@ -450,20 +636,21 @@ def draw_progress(frame, t, total, scenes):
     x = margin
     over = Image.new("RGBA", frame.size, (0, 0, 0, 0))
     od = ImageDraw.Draw(over)
+    bar = tuple(scenes[0].pal.get("bar", (255, 255, 255)))
     fills = []
     for sc in scenes:
         w = avail * sc.dur / total
-        od.rounded_rectangle((x, y, x + w, y + h), radius=h // 2, fill=(255, 255, 255, 70))
+        od.rounded_rectangle((x, y, x + w, y + h), radius=h // 2, fill=bar + (70,))
         frac = clamp((t - sc.start) / sc.dur)
         if frac > 0:
             fills.append((x, x + max(h, w * frac)))
         x += w + gap
     for x0, x1 in fills:
-        od.rounded_rectangle((x0, y, x1, y + h), radius=h // 2, fill=(255, 255, 255, 235))
+        od.rounded_rectangle((x0, y, x1, y + h), radius=h // 2, fill=bar + (235,))
     frame.paste(over, (0, 0), over)
 
 
-def draw_ring(frame, ts):
+def draw_ring(frame, ts, color=(255, 255, 255)):
     if ts > 0.38:
         return
     k = ts / 0.38
@@ -471,17 +658,19 @@ def draw_ring(frame, ts):
     a = int((1 - k) * 150)
     layer = Image.new("RGBA", frame.size, (0, 0, 0, 0))
     ImageDraw.Draw(layer).ellipse((W / 2 - r, H * 0.47 - r, W / 2 + r, H * 0.47 + r),
-                                  outline=(255, 255, 255, a), width=max(3, int(8 * (1 - k)) + 2))
+                                  outline=tuple(color) + (a,), width=max(3, int(8 * (1 - k)) + 2))
     frame.paste(layer, (0, 0), layer)
 
 
 WHITE = Image.new("RGB", (W, H), (255, 255, 255))
+DARKISH = Image.new("RGB", (W, H), (30, 30, 60))
 
 
 # --------------------------------------------------------------------------- audio
 
-def synth_audio(total, cuts, ticks, impact_at=None, path=None, voice_track=None):
+def synth_audio(total, cuts, ticks, impact_at=None, path=None, voice_track=None, mood=None):
     """An original, copyright-free beat: kick, clap, hats, ducked bass, plucked arp, whooshes."""
+    mood = mood or MOODS[0]
     n = int(total * SR)
     out = np.zeros(n, np.float32)
     rng = np.random.default_rng(11)
@@ -506,7 +695,11 @@ def synth_audio(total, cuts, ticks, impact_at=None, path=None, voice_track=None)
     drums = np.zeros(n, np.float32)
     for b in range(n_beats):
         tb = b * BEAT
-        add(drums, kick, tb, 0.95)
+        kp = mood["kick"]
+        if kp == "four" or (kp == "half" and b % 2 == 0) or (kp == "syncop" and b % 4 in (0, 2)):
+            add(drums, kick, tb, 0.95)
+        if kp == "syncop" and b % 4 == 2:
+            add(drums, kick, tb + BEAT / 2, 0.6)
         add(drums, hat, tb + BEAT / 2, 0.20)
         if b % 2 == 1:
             add(drums, clap, tb, 0.34)
@@ -514,7 +707,7 @@ def synth_audio(total, cuts, ticks, impact_at=None, path=None, voice_track=None)
             add(drums, hat, tb + BEAT * 0.75, 0.10)
 
     # Bass on every eighth note, ducked by the kick so the beat punches through.
-    roots = [55.0, 43.65, 65.41, 49.0]
+    roots = mood["roots"]
     bass = np.zeros(n, np.float32)
     nt = np.arange(int(BEAT / 2 * 0.95 * SR)) / SR
     for e in range(n_beats * 2):
@@ -525,8 +718,8 @@ def synth_audio(total, cuts, ticks, impact_at=None, path=None, voice_track=None)
     bass *= (1 - 0.90 * np.exp(-(tt % BEAT) * 9)).astype(np.float32)
 
     # Plucked arpeggio with a dotted echo.
-    chords = [(220.0, 261.63, 329.63), (174.61, 220.0, 261.63), (261.63, 329.63, 392.0), (196.0, 246.94, 293.66)]
-    pat = [0, 1, 2, 3, 2, 1, 0, 1]
+    chords = mood["chords"]
+    pat = mood["pat"]
     pt = np.arange(int(0.38 * SR)) / SR
     arp = np.zeros(n, np.float32)
     for e in range(n_beats * 2):
@@ -679,15 +872,16 @@ def render_text_frame(f, scenes, total, brand_pill, scene_cache):
         a = 0.55 * (1 - ts / 0.22) ** 2
         if sc.index == 0:
             a *= 0.5  # first frame: don't blast the viewer
-        frame = Image.blend(frame, WHITE, a)
-    draw_ring(frame, ts)
+        frame = Image.blend(frame, WHITE if not sc.pal.get("ink") else DARKISH, a * (0.6 if sc.pal.get("ink") else 1))
+    draw_ring(frame, ts, sc.pal.get("ring", (255, 255, 255)))
     draw_progress(frame, t, total, scenes)
     frame.paste(brand_pill, ((W - brand_pill.width) // 2, int(H * 0.835)), brand_pill)
     return frame
 
 
-def render_text_reel(lines, cta, output, job_dir, voices=None):
-    scenes, total = build_timeline(lines, cta, voices)
+def render_text_reel(lines, cta, output, job_dir, voices=None, look=None):
+    look = look or Look(-1)
+    scenes, total = build_timeline(lines, cta, voices, look)
     cuts = [s.start for s in scenes[1:]]
     voiced = bool(voices) and any(v is not None for v in voices)
     ticks = [] if voiced else [s.start + w.t0 for s in scenes if s.kind == "text" for w in s.words]
@@ -699,7 +893,7 @@ def render_text_reel(lines, cta, output, job_dir, voices=None):
                 i0 = int((s.start + VOICE_LEAD) * SR)
                 track[i0:i0 + len(s.voice)] += s.voice
         track = track[: int(total * SR)]
-    audio = synth_audio(total, cuts, ticks, impact_at=scenes[-1].start, path=job_dir / "music.wav", voice_track=track)
+    audio = synth_audio(total, cuts, ticks, impact_at=scenes[-1].start, path=job_dir / "music.wav", voice_track=track, mood=look.mood)
     total_frames = int(round(total * FPS))
     brand_pill = make_brand_pill()
     enc = Encoder(audio, output, job_dir)
@@ -860,7 +1054,7 @@ EDGE_VOICES = {
 }
 
 
-def edge_speak(text, lang):
+def edge_speak(text, lang, look=None):
     """Speak one line. Returns trimmed float32 audio at SR, or None if the voice service is unreachable."""
     try:
         import asyncio
@@ -868,7 +1062,10 @@ def edge_speak(text, lang):
 
         async def go():
             data = bytearray()
-            comm = edge_tts.Communicate(text, EDGE_VOICES.get(lang, EDGE_VOICES["mr"]), rate="+6%")
+            if look is not None:
+                comm = edge_tts.Communicate(text, look.voice, rate=look.rate, pitch=look.pitch)
+            else:
+                comm = edge_tts.Communicate(text, EDGE_VOICES.get(lang, EDGE_VOICES["mr"]), rate="+6%")
             async for chunk in comm.stream():
                 if chunk["type"] == "audio":
                     data.extend(chunk["data"])
@@ -940,7 +1137,7 @@ def run_text(payload: TextVideoRequest):
         shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(status_code=503, detail="The video engine is busy. Try again in a minute.")
     try:
-        duration = render_text_reel(lines, payload.cta, output, job_dir)
+        duration = render_text_reel(lines, payload.cta, output, job_dir, None, Look(payload.style))
     finally:
         RENDER_SLOTS.release()
         shutil.rmtree(job_dir, ignore_errors=True)
@@ -957,11 +1154,12 @@ def text_video(payload: TextVideoRequest):
 def run_voiced(payload: VoicedRequest):
     """Reel with a human voice-over: scene length and word pop-ins follow the speech."""
     lines = [sc.text.strip() for sc in payload.scenes]
+    look = Look(payload.style, payload.lang)
     voices = []
     for sc in payload.scenes:
         v = decode_voice(sc.audio_b64)
         if v is None and not sc.audio_b64 and sc.voice_text.strip():
-            v = edge_speak(sc.voice_text.strip(), payload.lang)
+            v = edge_speak(sc.voice_text.strip(), payload.lang, look)
         voices.append(v)
     job = uuid.uuid4().hex
     job_dir = WORK_DIR / job
@@ -972,12 +1170,12 @@ def run_voiced(payload: VoicedRequest):
         shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(status_code=503, detail="The video engine is busy. Try again in a minute.")
     try:
-        duration = render_text_reel(lines, payload.cta, output, job_dir, voices)
+        duration = render_text_reel(lines, payload.cta, output, job_dir, voices, look)
     finally:
         RENDER_SLOTS.release()
         shutil.rmtree(job_dir, ignore_errors=True)
     prune_outputs()
-    return {"ok": True, "filename": output_name, "mode": "viral_voiceover_reel",
+    return {"ok": True, "filename": output_name, "mode": "viral_voiceover_reel", "style": look.style["name"], "look": look.seed,
             "duration": round(duration, 1), "voice_scenes": sum(v is not None for v in voices),
             "total_scenes": len(voices),
             "ai_motion_generated": False}

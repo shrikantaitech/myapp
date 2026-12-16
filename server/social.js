@@ -387,7 +387,7 @@ export function registerSocial(app, { getDb, save, log, id }) {
     const voices = await voiceScenes(post.scenes, lang);
     const generated = await callVideoEngine('/api/video/voiced', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lang, scenes: post.scenes.map((s, i) => ({ text: s.screen, voice_text: noVoice ? '' : s.voice, audio_b64: voices[i] || '' })) })
+      body: JSON.stringify({ lang, style: Number.isInteger(post.look) ? post.look : -1, scenes: post.scenes.map((s, i) => ({ text: s.screen, voice_text: noVoice ? '' : s.voice, audio_b64: voices[i] || '' })) })
     });
     const url = await persist(generated);
     // The engine's disk is wiped when it restarts. When storage is set up, a video that is not saved there would not survive until its post date.
@@ -428,10 +428,11 @@ export function registerSocial(app, { getDb, save, log, id }) {
         const recent = posts().slice(-40).map(p => p.hook).filter(Boolean);
         const { slots, ai } = await planMonthContent({ key, language, count: MONTH_POSTS, now, hint: learnedHint(posts()), recentHooks: recent });
         if (!slots.length) throw new Error('No weekdays are left in this month. The calendar will be planned on the 1st of next month.');
-        for (const s of slots) {
+        const lookBase = Math.floor(Math.random() * 1000); // each reel gets its own visual style, voice and music
+        for (const [si, s] of slots.entries()) {
           const sc = s.plan.scenes;
           posts().push({
-            id: id(), monthKey: key, pillar: s.pillar, audience: s.industry.label, area: 'Pune', format: 'reel', language, source: s.source,
+            id: id(), look: lookBase + si, monthKey: key, pillar: s.pillar, audience: s.industry.label, area: 'Pune', format: 'reel', language, source: s.source,
             hook: sc[0].screen, scenes: sc,
             script: `${sc.map((x, i) => `${i + 1}. ${x.screen}\n   🎙 ${x.voice}`).join('\n')}\n\nPillar: ${s.pillar} (${s.industry.label})`,
             caption: `${s.plan.caption || sc[0].screen}\n\n${CTA}\n${LINK}\n\n${tagLine(s.plan.hashtags.map(h => `#${h}`).join(' '), tags('Pune'))}`,
