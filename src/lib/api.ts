@@ -1,4 +1,4 @@
-const BASE = (import.meta.env.VITE_API_URL || 'https://myapp-ufla.onrender.com').replace(/\/$/, '');
+const BASE = (import.meta as any).env?.VITE_API_URL || '';
 const TOKEN_KEY = 'shrikantai_growth_token';
 let token = sessionStorage.getItem(TOKEN_KEY) || '';
 
@@ -97,9 +97,9 @@ export const getInsights = () => call<Insights>('/api/insights');
 export const growthGet = <T,>(path: string) => call<T>(`/api/growth/${path}`);
 export const aiAnalysis = <T,>() => call<T>('/api/growth/ai-analysis', { method: 'POST' });
 
-export type PostMetrics = { reach?: number; views?: number; saved?: number; shares?: number; likes?: number; comments?: number; at?: string };
-export type SocialPost = { renderState?: 'pending' | 'rendering' | 'ready' | 'failed'; pillar?: string; monthKey?: string; id: string; audience: string; area: string; format: 'reel' | 'image'; hook: string; script: string; caption: string; mediaUrl: string; scheduledAt: string; status: string; error: string; heygenId?: string; igId?: string; attempts?: number; retryAt?: string; publishedAt?: string; metrics?: PostMetrics };
-export type SocialSummary = { sample: number; totalReach: number; best: { id: string; hook: string; score: number; reach: number }[]; worst: { id: string; hook: string; score: number }[]; byAudience: { name: string; posts: number; avgScore: number }[]; byFormat: { name: string; posts: number; avgScore: number }[] };
+export type PostMetrics = { reach?: number; views?: number; follows?: number; saved?: number; shares?: number; likes?: number; comments?: number; at?: string };
+export type SocialPost = { renderState?: 'pending' | 'rendering' | 'ready' | 'failed'; pillar?: string; monthKey?: string; id: string; audience: string; area: string; format: 'reel' | 'image'; hook: string; script: string; caption: string; mediaUrl: string; scheduledAt: string; status: string; error: string; igId?: string; attempts?: number; retryAt?: string; publishedAt?: string; metrics?: PostMetrics };
+export type SocialSummary = { sample: number; totalReach: number; totalFollows?: number; best: { id: string; hook: string; score: number; reach: number }[]; worst: { id: string; hook: string; score: number }[]; byAudience: { name: string; posts: number; avgScore: number }[]; byFormat: { name: string; posts: number; avgScore: number }[] };
 export type SocialAccount = { quota: { used: number; total: number } | null; lastSyncAt: string; tokenExpiresAt: string; autoReply: boolean };
 export type SocialData = { connected: boolean; posts: SocialPost[]; summary: SocialSummary; account: SocialAccount };
 export const getSocial = () => call<SocialData>('/api/social');
@@ -108,20 +108,17 @@ export const getSocial = () => call<SocialData>('/api/social');
 export type MonthSummary = {
   key: string; status: 'none' | 'planning' | 'rendering' | 'ready' | 'failed'; error: string; language: 'mr' | 'hi' | 'en'; autoPlan: boolean; perMonth: number;
   total: number; ready: number; rendering: number; renderFailed: number; drafts: number; approved: number; published: number; failed: number; warning: string;
-  results: { published: number; reach: number; saves: number; shares: number; comments: number; likes: number; enquiries: number;
+  results: { published: number; reach: number; follows: number; saves: number; shares: number; comments: number; likes: number; enquiries: number;
     best: { hook: string; reach: number; score: number }[]; byPillar: { pillar: string; posts: number; avgScore: number }[] };
 };
 export const getMonth = () => call<MonthSummary>('/api/social/month');
 export const planMonth = (language: 'mr' | 'hi' | 'en', replace = false) => call<{ ok: boolean }>('/api/social/month/plan', { body: { language, replace } });
-export const approveMonth = () => call<{ approved: number; waiting: number; skipped: number; connected: boolean }>('/api/social/month/approve', { method: 'POST' });
 export const retryMonth = () => call<{ retried: number }>('/api/social/month/retry', { method: 'POST' });
 export const syncSocial = () => call<{ ok: boolean; updated: number }>('/api/social/sync', { method: 'POST' });
 export const deleteSocial = (id: string) => call<{ ok: boolean }>(`/api/social/${id}`, { method: 'DELETE' });
 export const retrySocial = (id: string) => call<{ post: SocialPost }>(`/api/social/${id}/retry`, { method: 'POST' });
 export const planSocial = () => call<{ ok: boolean }>('/api/social/plan', { method: 'POST' });
 export const trendSocial = () => call<{ ok: boolean }>('/api/social/trends', { method: 'POST' });
-export const avatarVideo = (script: string) => call<{ ok: boolean }>('/api/social/avatar', { body: { script } });
-export const refreshVideo = (id: string) => call<{ post: SocialPost }>(`/api/social/${id}/refresh`, { method: 'POST' });
 export const saveSocial = (id: string, changes: Partial<SocialPost> & { approve?: boolean }) => call<{ post: SocialPost }>(`/api/social/${id}`, { method: 'PATCH', body: changes });
 
 

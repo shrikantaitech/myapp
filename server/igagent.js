@@ -32,18 +32,19 @@ const n = v => Number(v) || 0;
 export function score(m) {
   if (!m) return null;
   const reach = Math.max(n(m.reach), n(m.views) / 2, 1);
-  return Math.round((n(m.saved) * 3 + n(m.shares) * 4 + n(m.comments) * 2 + n(m.likes)) / reach * 1000);
+  return Math.round((n(m.saved) * 3 + n(m.shares) * 4 + n(m.comments) * 2 + n(m.likes) + n(m.follows) * 5) / reach * 1000);
 }
 
 export function summarize(posts) {
   const rated = posts.filter(p => p.status === 'published' && p.metrics && score(p.metrics) !== null)
-    .map(p => ({ id: p.id, hook: p.hook, audience: p.audience, format: p.format, score: score(p.metrics), reach: n(p.metrics.reach) }));
+    .map(p => ({ id: p.id, hook: p.hook, audience: p.audience, format: p.format, score: score(p.metrics), reach: n(p.metrics.reach), follows: n(p.metrics.follows) }));
   const by = key => Object.values(rated.reduce((m, r) => { (m[r[key]] ||= { name: r[key], score: 0, posts: 0 }); m[r[key]].score += r.score; m[r[key]].posts++; return m; }, {}))
     .map(x => ({ name: x.name, posts: x.posts, avgScore: Math.round(x.score / x.posts) })).sort((a, b) => b.avgScore - a.avgScore);
   const sorted = [...rated].sort((a, b) => b.score - a.score);
   return {
     sample: rated.length,
     totalReach: rated.reduce((s, r) => s + r.reach, 0),
+    totalFollows: rated.reduce((s, r) => s + n(r.follows), 0),
     best: sorted.slice(0, 3), worst: sorted.length > 3 ? sorted.slice(-2) : [],
     byAudience: by('audience'), byFormat: by('format')
   };
@@ -65,7 +66,7 @@ export function pickTopics(topics, posts, count = 7) {
 }
 
 // ---------- Insights ----------
-const METRIC_SETS = ['reach,saved,shares,likes,comments,views', 'reach,saved,shares,likes,comments', 'reach,likes,comments'];
+const METRIC_SETS = ['reach,saved,shares,likes,comments,views,follows', 'reach,saved,shares,likes,comments,views', 'reach,saved,shares,likes,comments', 'reach,likes,comments'];
 export async function fetchInsights(ig, mediaId) {
   for (const metric of METRIC_SETS) {
     try {
@@ -86,14 +87,13 @@ export const verifySignature = (raw, header, secret) => {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 };
 
-export const wantsAudit = (text, keyword = 'AUDIT') => new RegExp(`\\b${keyword.replace(/[^\p{L}\p{N}]/gu, '')}\\b`, 'iu').test(String(text || ''));
+export const matchesKeyword = (text, keyword = 'AI') => new RegExp(`\\b${keyword.replace(/[^\p{L}\p{N}]/gu, '')}\\b`, 'iu').test(String(text || ''));
 
 // Fixed wording on purpose: no AI, so it can never invent a price, result or promise.
 export function replyText(text, link) {
   const marathi = /[\u0900-\u097F]/.test(String(text || ''));
-  return marathi
-    ? `ShrikantAI शी संपर्क केल्याबद्दल धन्यवाद! 🙏 फ्री 30 मिनिटांच्या enquiry audit साठी कृपया सांगा:\n1) बिझनेसचे नाव आणि प्रकार\n2) शहर\n3) आज enquiry कशी येते (कॉल / WhatsApp / Instagram)\nकिंवा थेट संपर्क करा: ${link}`
-    : `Thanks for reaching out to ShrikantAI! 🙏 For your free 30-minute enquiry audit, please reply with:\n1) Your business name and type\n2) Your city\n3) How enquiries reach you today (calls / WhatsApp / Instagram)\nOr contact us directly: ${link}`;
+  if (marathi) return `ShrikantAI ला मेसेज केल्याबद्दल धन्यवाद! 🙌 तुम्हाला कोणत्या कामासाठी AI किंवा automation हवं आहे?\n1) Reels / content creation\n2) WhatsApp / Instagram replies\n3) Leads आणि follow-ups\n4) Voice agent / calls\n5) Other\nतुमचा business किंवा use-case आणि शहर reply करा. अधिक माहितीसाठी: ${link}`;
+  return `Thanks for messaging ShrikantAI! 🙌 What would you like to use AI or automation for?\n1) Reels / content creation\n2) WhatsApp / Instagram replies\n3) Leads and follow-ups\n4) Voice agents / calls\n5) Other\nReply with your business or use-case and city. More info: ${link}`;
 }
 
 // ctx: { env, getDb, save, log, id, igJson, igGet, link, keyword }
@@ -118,7 +118,7 @@ export async function handleWebhook(body, ctx) {
     const stamp = new Date().toISOString();
     db.leads.unshift({
       id: id(), name, website: '', industry: '', location: '', contact: username ? `@${username}` : '', email: '', phone: '',
-      need: `Asked for the free enquiry audit (${source}).`, evidence: `Instagram ${source}: "${String(text).slice(0, 200)}"`, sourceUrl: username ? `https://instagram.com/${username}` : '',
+      need: `Asked about AI / automation (${source}).`, evidence: `Instagram ${source}: "${String(text).slice(0, 200)}"`, sourceUrl: username ? `https://instagram.com/${username}` : '',
       fitScore: 60, estimatedValue: 0, status: 'new', notes: 'Created automatically by the Instagram agent. Qualify the business type and city.', createdAt: stamp, updatedAt: stamp
     });
     log('lead_created', { name, source: 'instagram_agent' });
@@ -128,7 +128,7 @@ export async function handleWebhook(body, ctx) {
     // Direct messages
     for (const ev of entry.messaging || []) {
       const msg = ev.message, sender = String(ev.sender?.id || '');
-      if (!msg || msg.is_echo || !sender || sender === own || !wantsAudit(msg.text, keyword)) continue;
+      if (!msg || msg.is_echo || !sender || sender === own || !matchesKeyword(msg.text, keyword)) continue;
       const key = `dm:${sender}`;
       if (contacts[key] && contacts[key].at > day(Date.now())) continue; // one answer per person per day
       remember(key); // claimed first so a webhook retry cannot answer twice
@@ -143,7 +143,7 @@ export async function handleWebhook(body, ctx) {
     for (const ch of entry.changes || []) {
       if (ch.field !== 'comments') continue;
       const c = ch.value || {};
-      if (!c.id || !wantsAudit(c.text, keyword) || String(c.from?.id) === own) continue;
+      if (!c.id || !matchesKeyword(c.text, keyword) || String(c.from?.id) === own) continue;
       const key = `comment:${c.id}`;
       if (contacts[key]) continue;
       remember(key);

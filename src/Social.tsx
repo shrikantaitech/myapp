@@ -3,7 +3,7 @@ import './Social.css';
 import {
   getSocial, planSocial, saveSocial, trendSocial,
   createTextVideo, createImageVideo, startAutoReel, autoReelStatus, syncSocial, deleteSocial, retrySocial,
-  getMonth, planMonth, approveMonth, retryMonth,
+  getMonth, planMonth, retryMonth,
   type SocialPost, type SocialData, type MonthSummary
 } from './lib/api';
 
@@ -17,7 +17,7 @@ const local = (iso: string) => new Date(new Date(iso).getTime() - new Date(iso).
 const when = (iso: string) => new Date(iso).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const clock = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
 const num = (n?: number) => (n ?? 0).toLocaleString('en-IN');
-const PILLAR: Record<string, string> = { pain: 'Problem hook', how: 'How it works', offer: 'Free audit offer', objection: 'Answering doubts', trust: 'Trust' };
+const PILLAR: Record<string, string> = { pain: 'Problem hook', how: 'How it works', offer: 'AI use-case', objection: 'Answering doubts', trust: 'Trust' };
 const monthName = (key: string) => new Date(`${key}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 
@@ -48,7 +48,7 @@ function Phone({ src, text, image, segments = 1, small = false }: { src?: string
 function Metrics({ post }: { post: SocialPost }) {
   const m = post.metrics;
   if (!m) return <p className="igHint">Results appear about an hour after posting.</p>;
-  const rows: [string, number][] = [['Reach', m.reach ?? 0], ['Saves', m.saved ?? 0], ['Shares', m.shares ?? 0], ['Comments', m.comments ?? 0], ['Likes', m.likes ?? 0]];
+  const rows: [string, number][] = [['Reach', m.reach ?? 0], ['Follows', m.follows ?? 0], ['Saves', m.saved ?? 0], ['Shares', m.shares ?? 0], ['Comments', m.comments ?? 0], ['Likes', m.likes ?? 0]];
   const top = Math.max(1, ...rows.map(r => r[1]));
   return <div className="igMetrics">{rows.map(([label, value]) => <div className="igM" key={label}><span>{label}</span><i style={{ '--w': `${Math.max(2, Math.round(value / top * 100))}%` } as React.CSSProperties} /><b>{num(value)}</b></div>)}</div>;
 }
@@ -225,14 +225,14 @@ export default function Social() {
       {data && <div className="igChips">
         <span className="igChip" data-tone={data.connected ? '' : 'warn'}>{data.connected ? 'Instagram connected' : 'Not connected'}</span>
         {account?.quota && <span className="igChip">{account.quota.used} of {account.quota.total} posts used today</span>}
-        <span className="igChip" data-tone={account?.autoReply ? '' : 'off'}>{account?.autoReply ? 'AUDIT auto-reply on' : 'AUDIT auto-reply off'}</span>
+        <span className="igChip" data-tone={account?.autoReply ? '' : 'off'}>{account?.autoReply ? 'AI DM auto-reply on' : 'AI DM auto-reply off'}</span>
         {account?.tokenExpiresAt && <span className="igChip">Token valid until {new Date(account.tokenExpiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>}
       </div>}
     </header>
 
     {error && <div className="alert error"><span>{error}</span><button aria-label="Dismiss" onClick={() => setError('')}>×</button></div>}
 
-    <div className="igTabs" role="tablist" aria-label="Instagram agent sections">
+    <div className="igTabs" role="tablist" aria-label="Viral Growth Studio sections">
       {tabs.map(([id, label, badge]) => <button key={id} role="tab" className="igTab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}{badge > 0 && <em>{badge}</em>}</button>)}
     </div>
 
@@ -240,7 +240,7 @@ export default function Social() {
       <section className="igCard">
         <div className="igPostTop"><h3>{monthName(month.key)} content calendar</h3>{month.autoPlan && <small>Plans itself on the 1st</small>}</div>
         {month.status === 'none' || month.status === 'failed' ? <div className="igStack">
-          <p className="igHint">One tap plans up to {month.perMonth} reels for the rest of this month: problem hooks, how it works, the free audit offer, answers to doubts and trust. Every reel ends with “DM AUDIT” so viewers become enquiries. The videos are made one by one in the background.</p>
+          <p className="igHint">Plan up to {month.perMonth} Reels around AI tools, automation, voice agents and creator workflows. Each draft is rendered in the background. Review every video, edit its caption and approve it individually before it can be scheduled.</p>
           {month.status === 'failed' && month.error && <div className="igNote" data-tone="bad">{month.error}</div>}
           <div><p className="igHint" style={{ marginBottom: 6 }}>Voice language</p>
             <div className="igSeg">{([['mr', 'मराठी'], ['hi', 'हिंदी'], ['en', 'English']] as const).map(([v, l]) => <button key={v} aria-pressed={monthLang === v} onClick={() => setMonthLang(v)}>{l}</button>)}</div></div>
@@ -250,54 +250,52 @@ export default function Social() {
           {month.status === 'rendering' && <div className="igProgress" role="status"><span className="igSpin" /><b>{month.ready} of {month.total} videos ready</b><div className="igBar"><span /></div></div>}
           <div className="igFacts"><span><b>{month.total}</b> posts planned</span><span><b>{month.ready}</b> videos ready</span><span><b>{month.approved}</b> scheduled</span><span><b>{month.published}</b> live</span>{month.failed > 0 && <span><b>{month.failed}</b> need attention</span>}</div>
           {month.drafts > 0 && <div className="igActions">
-            <button className="igBtn hot" disabled={busy || month.status === 'planning'} onClick={() => run(async () => {
-              const r = await approveMonth();
-              setNotice(`${r.approved} posts scheduled${r.waiting ? `, ${r.waiting} more will be scheduled as their videos finish` : ''}${r.skipped ? `, ${r.skipped} need a look in the Queue` : ''}.${r.connected ? '' : ' Instagram is not connected, so nothing will publish until you connect it.'}`);
-            })}>Approve whole month ({month.drafts})</button>
-            <button className="igBtn line" onClick={() => setTab('queue')}>Review posts first</button>
+            <button className="igBtn hot" onClick={() => { setFilter('draft'); setTab('queue'); }}>Review {month.drafts} individual drafts</button>
             {(month.renderFailed > 0 || month.status === 'rendering') && <button className="igBtn line" disabled={busy} onClick={() => run(async () => { const r = await retryMonth(); setNotice(`${r.retried} videos will be tried again now.`); })}>Retry videos</button>}
           </div>}
           {notice && <div className="igNote">{notice}</div>}
           {month.warning && <div className="igNote" data-tone="bad">{month.warning}</div>}
           {month.renderFailed > 0 && <div className="igNote" data-tone="bad">{month.renderFailed} videos could not be made. Press Retry videos.</div>}
           {data && !data.connected && <div className="igNote">Instagram is not connected, so approved posts cannot publish yet.</div>}
-          <p className="igHint">Approved posts publish by themselves at 7:30 pm on their day. Nothing posts until you approve it.</p>
+          <p className="igHint">A post stays a draft until you open it, review the video and caption, and choose Approve and schedule. Only individually approved posts can publish.</p>
           <div className="igActions"><button className="igBtn line small" disabled={busy || month.status === 'planning'} onClick={() => { if (window.confirm('Plan this month again? Posts that are not yet approved will be replaced. Approved and live posts stay.')) run(async () => { setNotice(''); await planMonth(monthLang, true); }); }}>Plan again</button></div>
         </div>}
       </section>
       {month.results.published > 0 && <section className="igCard">
         <h3>This month’s results</h3>
-        <div className="igFacts"><span><b>{month.results.published}</b> posts live</span><span><b>{num(month.results.reach)}</b> people reached</span><span><b>{num(month.results.saves + month.results.shares)}</b> saves and shares</span><span><b>{num(month.results.comments)}</b> comments</span><span><b>{month.results.enquiries}</b> enquiries from Instagram (AUDIT)</span></div>
+        <div className="igFacts"><span><b>{month.results.published}</b> posts live</span><span><b>{num(month.results.reach)}</b> people reached</span><span><b>{num(month.results.follows)}</b> follows attributed</span><span><b>{num(month.results.saves + month.results.shares)}</b> saves and shares</span><span><b>{num(month.results.comments)}</b> comments</span><span><b>{month.results.enquiries}</b> enquiries from Instagram (AI)</span></div>
         {month.results.byPillar.length > 1 && <><p className="igSubhead" style={{ marginTop: 24 }}>What worked best</p><div className="igBars">{month.results.byPillar.map(a => <div className="igBarRow" key={a.pillar}><span>{PILLAR[a.pillar] || a.pillar}</span><i style={{ '--w': `${Math.max(3, Math.round(a.avgScore / Math.max(1, month.results.byPillar[0].avgScore) * 100))}%` } as React.CSSProperties} /><b>{a.avgScore}</b></div>)}</div></>}
         {month.results.best.length > 0 && <><p className="igSubhead" style={{ marginTop: 24 }}>Best hooks</p><ol className="igLeader">{month.results.best.map((b, i) => <li key={b.hook + i}><span className="igRank">{i + 1}</span><span>{b.hook}</span><small>{num(b.reach)} reached</small></li>)}</ol></>}
-        <p className="igHint" style={{ marginTop: 14 }}>Enquiries count people who sent the word AUDIT by message or comment. Next month’s plan leans toward what scored best. Nobody can promise views or sales.</p>
+        <p className="igHint" style={{ marginTop: 14 }}>Enquiries count people who sent the configured DM keyword (default: AI) by message or comment. Next month’s plan leans toward what scored best. Nobody can promise views or sales.</p>
       </section>}
     </div>}
 
     {tab === 'create' && <div className="igCreate">
       <section className="igCard">
         <div className="igModes">
-          <button className="igMode" aria-pressed={mode === 'auto'} onClick={() => setMode('auto')}><span className="ico"><Icon name="spark" /></span><b>Idea to reel</b><small>Write one idea. Get a script, voice-over and video.</small></button>
+          <button className="igMode" aria-pressed={mode === 'auto'} onClick={() => setMode('auto')}><span className="ico"><Icon name="spark" /></span><b>Idea to reel</b><small>Get a hook, 6-scene script, voice-over and motion-graphics Reel.</small></button>
           <button className="igMode" aria-pressed={mode === 'text'} onClick={() => setMode('text')}><span className="ico"><Icon name="text" /></span><b>Scene text reel</b><small>Type your own scenes, one per line.</small></button>
           <button className="igMode" aria-pressed={mode === 'image'} onClick={() => setMode('image')}><span className="ico"><Icon name="image" /></span><b>Photo to reel</b><small>Add slow cinematic motion to one photo.</small></button>
         </div>
 
         {mode === 'auto' && <div className="igStack">
-          <label>Your idea<textarea rows={3} maxLength={600} value={idea} onChange={e => setIdea(e.target.value)} placeholder="e.g. Dental clinics lose patients because calls are missed" /></label>
+          <p className="igHint">Content niche: AI tools · Technology · Automation · Indian creators and businesses</p>
+          <label>Your Reel idea<textarea rows={3} maxLength={600} value={idea} onChange={e => setIdea(e.target.value)} placeholder="e.g. 3 AI tools that save creators time, or how to automate Instagram enquiries" /></label>
+          <div className="igActions">{['3 AI tools for creators','How to automate repetitive work','What an AI voice agent can and cannot do'].map(x => <button type="button" className="igBtn line small" key={x} onClick={() => setIdea(x)}>{x}</button>)}</div>
           <div><p className="igHint" style={{ marginBottom: 6 }}>Voice language</p>
             <div className="igSeg">{([['mr', 'मराठी'], ['hi', 'हिंदी'], ['en', 'English']] as const).map(([v, l]) => <button key={v} aria-pressed={lang === v} onClick={() => setLang(v)}>{l}</button>)}</div></div>
           {busy && autoStep && <div className="igProgress" role="status"><span className="igSpin" /><b>{autoStep}</b><div className="igBar"><span /></div></div>}
           {autoWarn && <div className="igNote">{autoWarn}</div>}
           <div className="igActions"><button className="igBtn hot" disabled={busy || idea.trim().length < 5} onClick={makeAutoReel}>{busy && autoStep ? 'Creating reel…' : 'Create reel'}</button></div>
-          <p className="igHint">Takes 1–2 minutes. The finished reel lands in your Queue for review. Nobody can promise views; the script uses a strong hook, one clear action and a caption that asks a question.</p>
+          <p className="igHint">The Reel lands in your Queue as a draft. Review it before scheduling. This version renders animated scenes and voice-over; it does not yet generate a photorealistic talking human.</p>
         </div>}
 
         {mode === 'text' && <div className="igStack">
           <label>Video idea<textarea rows={3} maxLength={1200} value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="What is the reel about?" /></label>
-          <label>Scenes (optional, one per line)<textarea rows={5} maxLength={3000} value={script} onChange={e => setScript(e.target.value)} placeholder={'Strong opening hook\nShow the customer problem\nExplain the simple fix\nEnd with DM AUDIT'} /></label>
+          <label>Scenes (optional, one per line)<textarea rows={5} maxLength={3000} value={script} onChange={e => setScript(e.target.value)} placeholder={'Strong opening hook\nShow the problem\nExplain one useful AI workflow\nEnd with DM AI'} /></label>
           <label>Caption (optional)<textarea rows={3} maxLength={2000} value={caption} onChange={e => setCaption(e.target.value)} placeholder="Write a caption now or edit it later in the Queue." /></label>
           <div className="igActions"><button className="igBtn hot" disabled={busy || prompt.trim().length < 5} onClick={makeTextVideo}>{busy ? 'Creating…' : 'Create reel'}</button></div>
-          <p className="igHint">Made with Python and FFmpeg as designed text scenes with beat-synced cuts. It is not a generative video model.</p>
+          <p className="igHint">Rendered by your self-hosted Python + FFmpeg engine. No third-party video-generation API is called; this is motion graphics, not human UGC.</p>
         </div>}
 
         {mode === 'image' && <div className="igStack">
@@ -305,7 +303,7 @@ export default function Social() {
           {image && <p className="igHint">{image.name} · {(image.size / 1024 / 1024).toFixed(2)} MB</p>}
           <label>Caption (optional)<textarea rows={3} maxLength={2000} value={imageCaption} onChange={e => setImageCaption(e.target.value)} placeholder="Write a caption for this reel." /></label>
           <div className="igActions"><button className="igBtn hot" disabled={busy || !image} onClick={makeImageVideo}>{busy ? 'Creating…' : 'Create reel'}</button></div>
-          <p className="igHint">This adds a pan and zoom to your photo. It does not animate people or objects.</p>
+          <p className="igHint">This adds pan and zoom motion to your photo. It does not animate people or objects.</p>
         </div>}
       </section>
 
@@ -331,7 +329,7 @@ export default function Social() {
     {tab === 'results' && (data && data.summary.sample > 0 ? <div className="igResults">
       <section className="igCard">
         <div className="igPostTop"><h3>What is working</h3>{data.connected && <button className="igBtn line small" disabled={busy} onClick={() => run(syncSocial)}><Icon name="refresh" />Refresh results</button>}</div>
-        <div className="igFacts"><span><b>{data.summary.sample}</b> posts measured</span><span><b>{num(data.summary.totalReach)}</b> people reached</span>{data.account.lastSyncAt && <span>Updated {when(data.account.lastSyncAt)}</span>}</div>
+        <div className="igFacts"><span><b>{data.summary.sample}</b> posts measured</span><span><b>{num(data.summary.totalReach)}</b> people reached</span><span><b>{num(data.summary.totalFollows)}</b> follows attributed</span>{data.account.lastSyncAt && <span>Updated {when(data.account.lastSyncAt)}</span>}</div>
         <p className="igSubhead">By audience</p>
         <div className="igBars" aria-label="Score by audience">
           {data.summary.byAudience.map(a => <div className="igBarRow" key={a.name}><span>{a.name}</span><i style={{ '--w': `${Math.max(3, Math.round(a.avgScore / maxAud * 100))}%` } as React.CSSProperties} /><b>{a.avgScore}</b></div>)}

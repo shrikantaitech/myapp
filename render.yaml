@@ -1,5 +1,5 @@
-# ShrikantAI: React frontend + Node API + Python video engine
-# Deploy all three services from this repository using Render Blueprint.
+# ShrikantAI Viral Growth Studio — Render Blueprint
+# Frontend + Node API + self-hosted Python/FFmpeg renderer. No hosted video-generation API.
 services:
   - type: web
     name: shrikantai-video-engine
@@ -18,18 +18,13 @@ services:
       - key: VIDEO_WORK_DIR
         value: /tmp/video-work
       - key: VIDEO_WIDTH
-        value: 540
+        value: 480
       - key: VIDEO_FPS
         value: 24
       - key: VIDEO_PRESET
         value: ultrafast
       - key: VIDEO_TIMEOUT
         value: 420
-      - key: VIDEO_ENGINE_PUBLIC_URL
-        fromService:
-          name: shrikantai-video-engine
-          type: web
-          envVarKey: RENDER_EXTERNAL_URL
 
   - type: web
     name: shrikantai-api
@@ -43,35 +38,56 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: PORT
+        value: 10000
       - key: JWT_SECRET
         generateValue: true
       - key: ADMIN_USER
         sync: false
       - key: ADMIN_HASH
         sync: false
-      - key: PORT
-        value: 10000
       - key: DATA_DIR
         value: /tmp/shrikantai-data
-      - key: VIDEO_ENGINE_HOSTPORT
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: VIDEO_ENGINE_URL
         fromService:
           name: shrikantai-video-engine
           type: web
-          property: hostport
+          envVarKey: RENDER_EXTERNAL_URL
       - key: VIDEO_ENGINE_PUBLIC_URL
         fromService:
           name: shrikantai-video-engine
-          type: web
-          envVarKey: VIDEO_ENGINE_PUBLIC_URL
-      - key: FRONTEND_ORIGIN
-        fromService:
-          name: shrikantai-web
           type: web
           envVarKey: RENDER_EXTERNAL_URL
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: REEL_MODE
+        value: ai
+      - key: REEL_VOICE
+        value: edge
+      - key: IG_USER_ID
+        sync: false
+      - key: IG_ACCESS_TOKEN
+        sync: false
+      - key: IG_APP_SECRET
+        sync: false
+      - key: IG_VERIFY_TOKEN
+        sync: false
+      - key: IG_REPLY_KEYWORD
+        value: AI
+      - key: IG_AUTO_REPLY
+        value: off
+      - key: MONTHLY_AUTOPLAN
+        value: off
+      - key: MONTH_POSTS
+        value: 12
       - key: COMPANY_NAME
         value: ShrikantAI Innovation
       - key: COMPANY_CITY

@@ -35,7 +35,7 @@ if (!JWT_SECRET || !ADMIN_USER || !ADMIN_HASH) {
 const allowedOrigins = new Set([
   'http://localhost', 'https://localhost', 'capacitor://localhost',
   'http://localhost:5173', ...ALLOWED_ORIGINS.split(',').map(x => x.trim()).filter(Boolean), FRONTEND_ORIGIN.trim()
-]);
+].filter(Boolean));
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);

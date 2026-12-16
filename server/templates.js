@@ -1,104 +1,153 @@
-// AI-free reel planner: proven hook-first structure written by hand (no LLM, no API key, no quota).
-// Structure: 1 hook -> 2 relatable moment -> 3 cost of ignoring -> 4 fix -> 5 outcome -> 6 CTA (DM AUDIT).
-// Each scene is [on-screen text (max 7 words), spoken line (one short sentence)].
+// ShrikantAI Viral Growth Studio: deterministic, API-key-free Reel plans.
+// The video itself is rendered by our Python + FFmpeg engine; this file only writes scripts.
 export const CTA = {
-  mr: ['DM करा: AUDIT', 'फ्री एन्क्वायरी ऑडिटसाठी आत्ताच DM करा, AUDIT लिहा.'],
-  hi: ['DM करें: AUDIT', 'फ्री एन्क्वायरी ऑडिट के लिए अभी DM करें, AUDIT लिखें।'],
-  en: ['DM the word: AUDIT', 'For a free enquiry audit, DM us the word AUDIT today.']
+  mr: ['DM करा: AI', 'अशा practical AI आणि automation ideas साठी DM मध्ये AI लिहा.'],
+  hi: ['DM करें: AI', 'ऐसे practical AI और automation ideas के लिए DM में AI लिखें।'],
+  en: ['DM the word: AI', 'DM us AI for practical AI and automation ideas.']
 };
 
-const INDUSTRIES = {
-  clinic: {
-    match: /clinic|dental|dentist|doctor|hospital|patient|क्लिनिक|दवाखान|डॉक्टर|पेशंट/i,
-    tags: ['ClinicMarketing', 'DentalClinic', 'PatientCare'],
-    mr: [['रोज किती पेशंट कॉल मिस होतात?', 'तुमचे किती पेशंट कॉल रोज मिस होतात, कधी मोजलेत का?'],
-      ['पेशंट खुर्चीत, फोन वाजतोय', 'उपचार सुरू असतात आणि तिकडे फोन वाजत राहतो.'],
-      ['तो पेशंट दुसरीकडे जातो', 'फोन उचलला नाही, की तो पेशंट दुसऱ्या क्लिनिकमध्ये जातो.'],
-      ['WhatsApp बॉट लगेच उत्तर देतो', 'बॉट लगेच उत्तर देतो आणि अपॉइंटमेंट बुक करतो.'],
-      ['एकही enquiry वाया नाही', 'मग एकही enquiry वाया जात नाही, आणि तुम्ही कामावर लक्ष देता.']],
-    hi: [['रोज़ कितने पेशेंट कॉल मिस होते हैं?', 'आपके कितने पेशेंट कॉल रोज़ मिस होते हैं, कभी गिना है?'],
-      ['पेशेंट कुर्सी पर, फोन बज रहा', 'इलाज चल रहा होता है और फोन बजता रहता है।'],
-      ['वो पेशेंट दूसरे क्लिनिक चला गया', 'फोन नहीं उठा, तो वो पेशेंट दूसरे क्लिनिक चला जाता है।'],
-      ['WhatsApp बॉट तुरंत जवाब देता है', 'बॉट तुरंत जवाब देता है और अपॉइंटमेंट बुक करता है।'],
-      ['एक भी enquiry बेकार नहीं', 'फिर एक भी enquiry बेकार नहीं जाती, और आप काम पर ध्यान देते हैं।']],
-    en: [['How many patient calls do you miss daily?', 'How many patient calls do you miss every day? Ever counted?'],
-      ['Patient in the chair, phone ringing', 'You are treating a patient while the phone keeps ringing.'],
-      ['That patient goes to another clinic', 'If nobody picks up, that patient books somewhere else.'],
-      ['A WhatsApp bot replies instantly', 'A bot replies instantly and books the appointment for you.'],
-      ['Zero enquiries wasted', 'Now no enquiry is wasted, and you focus on your patients.']]
+const LIBRARY = {
+  tools: {
+    tags: ['AITools', 'AIIndia', 'TechTips'],
+    mr: [
+      ['हे 3 AI tools काम सोपं करतात', 'रोजची छोटी कामं automate करायची असतील, तर हे तीन प्रकारचे AI tools वापरून बघा.'],
+      ['पहिला: writing assistant', 'ईमेल, captions आणि ideas चा पहिला draft काही मिनिटांत तयार करता येतो.'],
+      ['दुसरा: meeting summarizer', 'मोठ्या meeting notes मधून मुख्य मुद्दे आणि action items काढता येतात.'],
+      ['तिसरा: workflow automation', 'वेगवेगळ्या apps मधली repetitive कामं एका workflow मध्ये जोडता येतात.'],
+      ['Save करा, नंतर try करा', 'तुमच्या कामाला कोणता tool उपयोगी पडेल ते आधी छोट्या task वर तपासा.']
+    ],
+    hi: [
+      ['ये 3 तरह के AI tools काम आसान करें', 'रोज़ के छोटे काम automate करने हैं, तो इन तीन तरह के AI tools को समझिए.'],
+      ['पहला: writing assistant', 'ईमेल, captions और ideas का पहला draft जल्दी तैयार किया जा सकता है.'],
+      ['दूसरा: meeting summarizer', 'लंबे meeting notes से मुख्य बातें और action items निकाले जा सकते हैं.'],
+      ['तीसरा: workflow automation', 'अलग-अलग apps के दोहराए जाने वाले काम एक workflow में जोड़े जा सकते हैं.'],
+      ['Save करें और बाद में try करें', 'पहले किसी छोटे task पर tool को test करें.']
+    ],
+    en: [
+      ['3 types of AI tools worth trying', 'If repetitive tasks eat your day, start by understanding these three tool categories.'],
+      ['One: a writing assistant', 'Create a first draft for emails, captions and ideas, then review it yourself.'],
+      ['Two: a meeting summarizer', 'Turn long meeting notes into key points and action items.'],
+      ['Three: workflow automation', 'Connect repetitive steps across the apps you already use.'],
+      ['Save this for later', 'Test one tool on a small task before changing your whole workflow.']
+    ]
   },
-  laundry: {
-    match: /laundry|dry ?clean|कपडे|लॉन्ड्री|ड्राय/i,
-    tags: ['LaundryBusiness', 'DryCleaning', 'SmallBusinessIndia'],
-    mr: [['कपडे तयार आहेत का? दिवसात किती कॉल?', 'दिवसभरात किती जण विचारतात, माझे कपडे तयार आहेत का?'],
-      ['काम थांबवून फोन उचलावा लागतो', 'प्रत्येक वेळी काम थांबवून फोन उचलावा लागतो.'],
-      ['वेळ जातो, ग्राहक चिडतात', 'वेळ वाया जातो आणि वाट पाहून ग्राहक चिडतात.'],
-      ['कपडे तयार होताच WhatsApp मेसेज', 'कपडे तयार झाले की ग्राहकाला आपोआप WhatsApp मेसेज जातो.'],
-      ['फोन कमी, ग्राहक खुश', 'फोन कमी येतात आणि ग्राहक जास्त खुश राहतात.']],
-    hi: [['कपड़े तैयार हैं? दिन में कितने कॉल?', 'दिन भर में कितने लोग पूछते हैं, मेरे कपड़े तैयार हैं क्या?'],
-      ['काम रोककर फोन उठाना पड़ता है', 'हर बार काम रोककर फोन उठाना पड़ता है।'],
-      ['वक़्त जाता है, ग्राहक चिढ़ते हैं', 'वक़्त बर्बाद होता है और इंतज़ार से ग्राहक चिढ़ जाते हैं।'],
-      ['कपड़े तैयार होते ही WhatsApp मैसेज', 'कपड़े तैयार होते ही ग्राहक को अपने आप WhatsApp मैसेज जाता है।'],
-      ['फोन कम, ग्राहक ख़ुश', 'फोन कम आते हैं और ग्राहक ज़्यादा ख़ुश रहते हैं।']],
-    en: [['Are my clothes ready? How many calls a day?', 'How many times a day do customers ask, are my clothes ready?'],
-      ['You stop work to answer every call', 'Every single time, you stop work just to pick up the phone.'],
-      ['Time wasted, customers annoyed', 'Your time is wasted and waiting customers get annoyed.'],
-      ['Clothes ready? WhatsApp sends itself', 'When clothes are ready, the customer gets a WhatsApp message automatically.'],
-      ['Fewer calls, happier customers', 'You get fewer calls and your customers are happier.']]
+  automation: {
+    tags: ['AIAutomation', 'BusinessAutomation', 'AIIndia'],
+    mr: [
+      ['तुमचं रोजचं कोणतं काम repeat होतं?', 'दररोज तीच तीच कामं करत बसण्यापेक्षा workflow automate करता येतो.'],
+      ['एकच माहिती पुन्हा पुन्हा भरता?', 'एका form मधली माहिती दुसऱ्या ठिकाणी manually टाकावी लागत असेल.'],
+      ['इथे वेळ आणि लक्ष दोन्ही जातं', 'अशा repetitive steps मुळे महत्त्वाच्या कामासाठी वेळ कमी उरतो.'],
+      ['Trigger पासून action पर्यंत flow', 'नवीन enquiry आली की पुढची task, notification किंवा record आपोआप तयार होऊ शकतो.'],
+      ['पहिलं workflow छोटं ठेवा', 'एकच process निवडा, test करा आणि मग हळूहळू वाढवा.']
+    ],
+    hi: [
+      ['आपका कौन सा काम रोज repeat होता है?', 'एक ही काम बार-बार करने के बजाय उसका workflow automate किया जा सकता है.'],
+      ['एक ही जानकारी बार-बार भरते हैं?', 'एक form की जानकारी दूसरी जगह manually डालनी पड़ती है.'],
+      ['यहीं समय और ध्यान दोनों जाते हैं', 'ऐसे repetitive steps में ज़रूरी काम का समय कम हो जाता है.'],
+      ['Trigger से action तक flow', 'नई enquiry आते ही task, notification या record अपने आप बन सकता है.'],
+      ['पहला workflow छोटा रखें', 'एक process चुनें, test करें और फिर धीरे-धीरे बढ़ाएं.']
+    ],
+    en: [
+      ['Which task do you repeat every day?', 'A repetitive process may be a good candidate for workflow automation.'],
+      ['Copying the same details again?', 'You may be moving the same information from one app to another by hand.'],
+      ['That is time and attention lost', 'Repeated admin steps leave less time for the work that needs you.'],
+      ['Connect a trigger to an action', 'A new enquiry can create a task, notification or record automatically.'],
+      ['Start with one small workflow', 'Choose one process, test it and improve it before expanding.']
+    ]
   },
-  ngo: {
-    match: /ngo|donor|donation|charity|trust|एनजीओ|देणगी|संस्था/i,
-    tags: ['NGOIndia', 'DonorEngagement', 'SocialImpact'],
-    mr: [['डोनरला रिप्लाय द्यायला उशीर?', 'देणगीदाराला रिप्लाय द्यायला तुम्हाला किती दिवस लागतात?'],
-      ['मेसेज येतात, उत्तर द्यायला वेळ नाही', 'मेसेज येत राहतात, पण टीमकडे उत्तर द्यायला वेळ नसतो.'],
-      ['उशीर झाला की विश्वास कमी होतो', 'उशीर झाला की देणगीदाराचा विश्वास हळूहळू कमी होतो.'],
-      ['WhatsApp वर आपोआप उत्तर आणि पावती', 'WhatsApp वर आपोआप उत्तर आणि माहिती मिळते.'],
-      ['डोनर जोडलेले राहतात', 'देणगीदार जोडलेले राहतात आणि टीम खऱ्या कामावर लक्ष देते.']],
-    hi: [['डोनर को रिप्लाई देने में देर?', 'डोनर को जवाब देने में आपको कितने दिन लगते हैं?'],
-      ['मैसेज आते हैं, जवाब का वक़्त नहीं', 'मैसेज आते रहते हैं, पर टीम के पास जवाब का वक़्त नहीं होता।'],
-      ['देर हुई तो भरोसा कम होता है', 'देर होने पर डोनर का भरोसा धीरे-धीरे कम हो जाता है।'],
-      ['WhatsApp पर अपने आप जवाब', 'WhatsApp पर अपने आप जवाब और जानकारी मिल जाती है।'],
-      ['डोनर जुड़े रहते हैं', 'डोनर जुड़े रहते हैं और टीम असली काम पर ध्यान देती है।']],
-    en: [['Slow to reply to donors?', 'How many days does it take you to reply to a donor?'],
-      ['Messages pile up, no time to answer', 'Messages keep coming but your team has no time to answer.'],
-      ['Every delay costs you trust', 'Every delay slowly costs you the donor\'s trust.'],
-      ['WhatsApp replies automatically', 'WhatsApp answers donors automatically with the right information.'],
-      ['Donors stay connected', 'Donors stay connected and your team focuses on real work.']]
+  voice: {
+    tags: ['VoiceAI', 'AIAgents', 'Automation'],
+    mr: [
+      ['AI voice agent म्हणजे काय?', 'AI voice agent फोनवरचं संभाषण समजून योग्य उत्तर देण्याचा प्रयत्न करतो.'],
+      ['प्रत्येक कॉलला माणूसच हवा?', 'काही routine प्रश्नांना system सुरुवातीचं उत्तर देऊ शकते.'],
+      ['पण महत्त्वाचे निर्णय माणसाकडे', 'कठीण किंवा संवेदनशील प्रश्न योग्य व्यक्तीकडे पाठवणं गरजेचं आहे.'],
+      ['कॉलनंतर summary मिळू शकते', 'गरजेनुसार कॉलची नोंद आणि पुढची action तयार करता येते.'],
+      ['Use-case आधी ठरवा', 'तुमच्या कामासाठी voice AI योग्य आहे का, ते आधी तपासा.']
+    ],
+    hi: [
+      ['AI voice agent क्या होता है?', 'AI voice agent फोन पर बातचीत समझकर सही जवाब देने की कोशिश करता है.'],
+      ['हर कॉल इंसान को ही उठाना है?', 'कुछ सामान्य सवालों का शुरुआती जवाब system दे सकता है.'],
+      ['ज़रूरी फैसले इंसान के पास रहें', 'कठिन या संवेदनशील सवाल सही व्यक्ति तक पहुंचने चाहिए.'],
+      ['कॉल के बाद summary मिल सकती है', 'ज़रूरत के हिसाब से call notes और अगला काम बनाया जा सकता है.'],
+      ['पहले सही use-case चुनें', 'जांचें कि voice AI आपके काम के लिए सही है या नहीं.']
+    ],
+    en: [
+      ['What is an AI voice agent?', 'It is a system designed to understand a caller and respond to routine requests.'],
+      ['Does every call need a person?', 'Some common questions may be handled by an automated first response.'],
+      ['Keep important decisions with people', 'Complex or sensitive requests should be handed to the right person.'],
+      ['Create a useful call summary', 'A workflow can record notes and suggest the next action after a call.'],
+      ['Choose the use-case first', 'Check whether voice AI is suitable for your actual process.']
+    ]
   },
-  local: {
-    match: /./,
-    tags: ['SmallBusinessIndia', 'LocalBusiness', 'BusinessGrowth'],
-    mr: [['तुमची enquiry कुठे हरवते माहितीये?', 'तुमची enquiry नक्की कुठे हरवते, हे तुम्हाला माहितीये का?'],
-      ['कॉल, WhatsApp, Instagram सगळीकडे विखुरलेली', 'कॉल, WhatsApp आणि Instagram, सगळीकडे enquiry विखुरलेली असते.'],
-      ['उत्तर उशिरा, ग्राहक दुसरीकडे', 'उत्तर उशिरा दिलं, की ग्राहक दुसरीकडे निघून जातो.'],
-      ['सगळी enquiry एकाच ठिकाणी, लगेच उत्तर', 'सगळी enquiry एका जागी येते आणि लगेच उत्तर जातं.'],
-      ['प्रत्येक enquiry ग्राहकात बदला', 'मग प्रत्येक enquiry खऱ्या ग्राहकात बदलण्याची संधी मिळते.']],
-    hi: [['आपकी enquiry कहाँ खो जाती है?', 'आपकी enquiry आख़िर कहाँ खो जाती है, पता है?'],
-      ['कॉल, WhatsApp, Instagram बिखरे हुए', 'कॉल, WhatsApp और Instagram, हर जगह enquiry बिखरी रहती है।'],
-      ['देर से जवाब, ग्राहक दूसरी जगह', 'जवाब देर से दिया, तो ग्राहक दूसरी जगह चला जाता है।'],
-      ['सब enquiry एक जगह, तुरंत जवाब', 'सारी enquiry एक जगह आती है और तुरंत जवाब जाता है।'],
-      ['हर enquiry को ग्राहक बनाएं', 'फिर हर enquiry को असली ग्राहक बनाने का मौका मिलता है।']],
-    en: [['Do you know where your enquiries get lost?', 'Do you know where your enquiries actually get lost?'],
-      ['Calls, WhatsApp, Instagram: all scattered', 'Calls, WhatsApp and Instagram: enquiries are scattered everywhere.'],
-      ['Reply late and the customer leaves', 'Reply late, and that customer walks to your competitor.'],
-      ['One inbox, instant reply', 'Every enquiry lands in one place and gets an instant reply.'],
-      ['Turn every enquiry into a customer', 'Now every enquiry gets a real chance to become a customer.']]
+  content: {
+    tags: ['AIContent', 'CreatorTools', 'ReelsTips'],
+    mr: [
+      ['AI ने Reel बनवली म्हणजे viral?', 'AI content तयार करू शकतो, पण viral होण्याची guarantee कोणतंही tool देत नाही.'],
+      ['पहिल्या 2 सेकंदात लक्ष वेधा', 'लोकांना पुढे पाहण्याचं कारण देणारा स्पष्ट hook लिहा.'],
+      ['एक Reel, एकच मुख्य मुद्दा', 'एकाच video मध्ये खूप विषय कोंबू नका.'],
+      ['Visuals आणि आवाज तपासा', 'Captions, pronunciation आणि facts publish करण्याआधी तपासा.'],
+      ['Save करा आणि स्वतः test करा', 'तुमच्या audience ला काय आवडतं ते insights मधून शिका.']
+    ],
+    hi: [
+      ['AI से Reel बनी तो viral होगी?', 'AI content बना सकता है, लेकिन कोई tool viral होने की guarantee नहीं देता.'],
+      ['पहले 2 seconds में ध्यान खींचें', 'ऐसा साफ hook लिखें जिससे लोग आगे देखना चाहें.'],
+      ['एक Reel में एक मुख्य बात', 'एक ही video में बहुत सारे topics न भरें.'],
+      ['Visuals और आवाज़ check करें', 'Publish करने से पहले captions, pronunciation और facts जांचें.'],
+      ['Save करें और खुद test करें', 'Insights से सीखें कि आपकी audience को क्या पसंद आता है.']
+    ],
+    en: [
+      ['Does AI-made content automatically go viral?', 'AI can help create content, but no tool can guarantee virality.'],
+      ['Earn attention in the first 2 seconds', 'Give viewers a clear reason to keep watching.'],
+      ['One Reel, one main idea', 'Avoid squeezing too many topics into one short video.'],
+      ['Review visuals, voice and facts', 'Check captions, pronunciation and claims before publishing.'],
+      ['Save this and test your own format', 'Use your insights to learn what your audience actually enjoys.']
+    ]
+  },
+  general: {
+    tags: ['ArtificialIntelligence', 'TechIndia', 'ShrikantAI'],
+    mr: [
+      ['AI फक्त मोठ्या कंपन्यांसाठी नाही', 'योग्य छोटं use-case असेल तर छोटा business सुद्धा AI वापरू शकतो.'],
+      ['पहिले एक problem शोधा', 'तुमच्या दिवसातलं repetitive किंवा वेळखाऊ काम ओळखा.'],
+      ['Tool पेक्षा process महत्त्वाची', 'कामाची पद्धत स्पष्ट नसेल तर महाग tool सुद्धा उपयोगी पडणार नाही.'],
+      ['लहान test ने सुरुवात करा', 'एक workflow तयार करा आणि त्याचा परिणाम मोजा.'],
+      ['तुमचा use-case comment करा', 'तुम्हाला काय automate करायचं आहे ते comment मध्ये सांगा.']
+    ],
+    hi: [
+      ['AI सिर्फ बड़ी कंपनियों के लिए नहीं', 'सही छोटा use-case हो तो छोटा business भी AI इस्तेमाल कर सकता है.'],
+      ['पहले एक problem पहचानें', 'अपने दिन का repetitive या समय लेने वाला काम चुनें.'],
+      ['Tool से ज़्यादा process ज़रूरी है', 'काम की प्रक्रिया साफ न हो तो महंगा tool भी मदद नहीं करेगा.'],
+      ['छोटे test से शुरुआत करें', 'एक workflow बनाएं और उसका असर मापें.'],
+      ['अपना use-case comment करें', 'आप क्या automate करना चाहते हैं, comment में बताएं.']
+    ],
+    en: [
+      ['AI is not only for big companies', 'A small business can use AI when it solves a clear, practical problem.'],
+      ['Start by finding one problem', 'Choose a repetitive or time-consuming task from your day.'],
+      ['Your process matters more than a tool', 'A tool cannot fix a process that has not been thought through.'],
+      ['Run one small experiment', 'Build a simple workflow and measure whether it helps.'],
+      ['Tell us your use-case', 'Comment with one task you would like to automate.']
+    ]
   }
 };
 
-const CAPTION = {
-  mr: 'तुमच्या बिझनेसमध्ये रोज किती enquiry वाया जातात? कमेंटमध्ये सांगा आणि हा रील शेअर करा.',
-  hi: 'आपके बिज़नेस में रोज़ कितनी enquiry बेकार जाती हैं? कमेंट में बताइए और ये रील शेयर करें।',
-  en: 'How many enquiries does your business lose every day? Tell us in the comments and share this reel.'
-};
+const hash = value => [...String(value)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
 
 export function planTemplate(idea, language) {
   const lang = ['mr', 'hi', 'en'].includes(language) ? language : 'mr';
-  const key = Object.keys(INDUSTRIES).find(k => INDUSTRIES[k].match.test(idea)) || 'local';
-  const ind = INDUSTRIES[key];
-  const scenes = [...ind[lang], CTA[lang]].map(([screen, voice]) => ({ screen, voice }));
+  const source = String(idea || '').toLowerCase();
+  const key = /voice|call|फोन|कॉल|आवाज|वॉइस/i.test(source) ? 'voice'
+    : /workflow|automation|automate|zap|n8n|make\.com|ऑटोमेशन|autom/i.test(source) ? 'automation'
+    : /tool|tools|chatgpt|gemini|claude|copilot|ai app|टूल/i.test(source) ? 'tools'
+    : /reel|video|content|caption|creator|इंस्टा|रील|व्हिडिओ|कंटेंट/i.test(source) ? 'content'
+    : 'general';
+  const library = LIBRARY[key];
+  const scenes = [...library[lang].map(([screen, voice]) => ({ screen, voice })), { screen: CTA[lang][0], voice: CTA[lang][1] }];
+  const captions = {
+    mr: 'हा Reel उपयोगी वाटला तर Save करा आणि ज्याला AI शिकायचं आहे त्याच्यासोबत Share करा. तुम्ही कोणतं काम automate करणार?',
+    hi: 'यह Reel काम का लगा तो Save करें और किसी ऐसे दोस्त के साथ Share करें जिसे AI सीखना है. आप कौन सा काम automate करेंगे?',
+    en: 'Save this if it helped, and share it with someone learning AI. What would you automate first?'
+  };
   return {
-    scenes, caption: CAPTION[lang], hashtags: [...ind.tags, 'AIAutomation', 'WhatsAppAutomation', 'Pune'],
-    trend: '', why: `Hook-first 6-scene structure (${key}): question hook, relatable pain, cost, fix, outcome, DM AUDIT call to action.`, language: lang
+    scenes, caption: captions[lang], hashtags: [...library.tags, 'ShrikantAI'], trend: '',
+    why: `Six-scene educational Reel (${key}): fast hook, relatable problem, useful explanation, practical next step and a DM CTA.`, language: lang
   };
 }

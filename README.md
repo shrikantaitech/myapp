@@ -1,3 +1,7 @@
+# ShrikantAI Viral Growth Studio
+
+See [VIRAL_GROWTH_STUDIO.md](./VIRAL_GROWTH_STUDIO.md) for the upgraded AI-tools/technology/automation Reel workflow, review-first publishing, Render deployment and honest capability limits.
+
 # React + TypeScript + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
