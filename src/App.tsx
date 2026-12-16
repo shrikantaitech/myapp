@@ -11,6 +11,7 @@ import Growth from './Growth';
 import Social from './Social';
 import Outreach, { WaBadge, WaActions } from './Outreach';
 import RevenueDesk from './RevenueDesk';
+import { getRevenue, type RevenueData } from './lib/api';
 import PublicGrowth from './PublicGrowth';
 
 type Tab = 'overview' | 'discover' | 'leads' | 'insights' | 'outreach' | 'social' | 'more' | 'autopilot' | 'proposals' | 'followups' | 'revenue';
@@ -41,7 +42,7 @@ export default function App() {
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null); const [leads, setLeads] = useState<Lead[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]); const [followups, setFollowups] = useState<Followup[]>([]);
-  const [apiOk, setApiOk] = useState<boolean | null>(null); const [query, setQuery] = useState(''); const [filter, setFilter] = useState('all');
+  const [apiOk, setApiOk] = useState<boolean | null>(null); const [revenueData, setRevenueData] = useState<RevenueData | null>(null); const [query, setQuery] = useState(''); const [filter, setFilter] = useState('all');
   const [citiesText, setCitiesText] = useState('Pune, Maharashtra, India\nMumbai, Maharashtra, India'); const [waOnly, setWaOnly] = useState(true); const [discoverCount, setDiscoverCount] = useState(20); const [discoverStep, setDiscoverStep] = useState(''); const [discoverResult, setDiscoverResult] = useState<DiscoverResult | null>(null); const [waLang, setWaLang] = useState<MsgLang>('mr'); const [waFilter, setWaFilter] = useState('all'); const [presets, setPresets] = useState<MarketPreset[]>([]); const [service, setService] = useState('AI Agents & Business Automation');
   const [industry, setIndustry] = useState('Dental clinics, skin clinics, laundries and dry cleaners, salons, coaching classes, NGOs and local service businesses'); const [found, setFound] = useState<Lead[]>([]);
   const [selectedLead, setSelectedLead] = useState(''); const [proposalService, setProposalService] = useState('');
@@ -55,12 +56,13 @@ export default function App() {
   const [marketsText, setMarketsText] = useState('');
 
   const refresh = useCallback(async () => {
-    const [b, l, p, f, h, a] = await Promise.all([getBootstrap(), getLeads('', 'all', waLang), getProposals(), getFollowups(), health(), getAutopilot()]);
-    setBootstrap(b); setLeads(l.leads); setProposals(p.proposals); setFollowups(f.followups); setApiOk(h.ok); setAutopilot(a.settings); setAutopilotRuns(a.runs); setAutopilotRunning(a.running); setMarketsText(a.settings.markets.join('\n')); setPresets(a.presets || b.marketPresets || []);
+    const [b, l, p, f, h, a, r] = await Promise.all([getBootstrap(), getLeads('', 'all', waLang), getProposals(), getFollowups(), health(), getAutopilot(), getRevenue()]);
+    setRevenueData(r); setBootstrap(b); setLeads(l.leads); setProposals(p.proposals); setFollowups(f.followups); setApiOk(h.ok); setAutopilot(a.settings); setAutopilotRuns(a.runs); setAutopilotRunning(a.running); setMarketsText(a.settings.markets.join('\n')); setPresets(a.presets || b.marketPresets || []);
     if (b.services?.length && !b.services.includes(service)) setService(b.services[0]);
     if (b.services?.length && !proposalService) setProposalService(b.services[0]);
   }, [service, proposalService, waLang]);
   useEffect(() => { if (authed) refresh().catch(e => { setError(e.message); if (e.message.includes('Session expired')) { logout(); setAuthed(false); } }); }, [authed, refresh]);
+  useEffect(() => { const onUnauthorized = () => { setAuthed(false); setBootstrap(null); setLeads([]); setProposals([]); setFollowups([]); setError('Your session expired. Please sign in again.'); }; window.addEventListener('shrikantai:unauthorized', onUnauthorized); return () => window.removeEventListener('shrikantai:unauthorized', onUnauthorized); }, []);
   const counts = bootstrap?.counts;
   if (window.location.pathname === '/start' || window.location.pathname === '/plans') return <PublicGrowth />;
   const filteredLeads = useMemo(() => leads.filter(l => (filter === 'all' || l.status === filter) && (waFilter === 'all' || (waFilter === 'ready' ? (l.wa?.status === 'confirmed' || l.wa?.status === 'likely') : waFilter === 'none' ? !(l.wa?.status === 'confirmed' || l.wa?.status === 'likely') : l.wa?.stage === waFilter)) && [l.name,l.industry,l.location,l.need].join(' ').toLowerCase().includes(query.toLowerCase())), [leads, filter, query, waFilter]);
@@ -114,14 +116,16 @@ export default function App() {
 
   return <div className="shell">
     <aside className="sidebar"><div className="sideBrand"><img className="brandMarkImage" src="/shrikantai-growth-symbol.png" alt=""/><div><b>ShrikantAI</b><small>GROWTH OS · PUNE</small></div></div><div className="workspaceTag"><span className="liveDot"/> Founder workspace</div><div className="navCaption">WORKSPACE</div><nav>{nav.filter(n=>n.id!=='more').map(n=><button key={n.id} className={tab===n.id?'active':''} onClick={()=>setTab(n.id)}><span className="navIcon"><NavIcon name={n.icon}/></span>{n.label}{n.id==='followups'&&counts?.followupsDue? <i>{counts.followupsDue}</i>:null}</button>)}</nav><div className="sideBottom"><div className="sideStatus"><span className={apiOk?'liveDot':'warnDot'}/>{apiOk?'API connected':'API unavailable'}</div><button className="logout" onClick={signOut}>↪ Sign out</button><small>Private · Admin access</small></div></aside>
-    <main className="main"><header className="topbar"><div><div className="crumb">SHRIKANTAI INNOVATION <span>/</span> {(nav.find(n=>n.id===tab)?.label || (tab==='autopilot'?'AUTOPILOT':tab==='proposals'?'PROPOSALS':'FOLLOW-UPS')).toUpperCase()}</div><h1>{tab==='overview'?'Home':tab==='more'?'More tools':tab==='insights'?'Insights':tab==='outreach'?'WhatsApp outreach':tab==='social'?'Viral Growth Studio':tab==='autopilot'?'Autopilot':tab==='discover'?'Discover businesses':tab==='leads'?'Your leads':tab==='proposals'?'Proposals':'Follow-ups'}</h1></div><div className="topActions"><div className="today">{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short'})}</div><div className="avatar">S</div></div></header>
+    <main className="main"><header className="topbar"><div><div className="crumb">SHRIKANTAI INNOVATION <span>/</span> {(nav.find(n=>n.id===tab)?.label || (tab==='autopilot'?'AUTOPILOT':tab==='proposals'?'PROPOSALS':'FOLLOW-UPS')).toUpperCase()}</div><h1>{tab==='overview'?'Founder Home':tab==='more'?'More tools':tab==='insights'?'Insights':tab==='outreach'?'WhatsApp outreach':tab==='social'?'Viral Growth Studio':tab==='autopilot'?'Autopilot':tab==='discover'?'Discover businesses':tab==='leads'?'Your leads':tab==='proposals'?'Proposals':'Follow-ups'}</h1></div><div className="topActions"><div className="today">{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short'})}</div><div className="avatar">S</div></div></header>
       {error&&<div className="alert error">{error}<button onClick={()=>setError('')}>×</button></div>}{notice&&<div className="alert success">{notice}<button onClick={()=>setNotice('')}>×</button></div>}
       {tab==='overview'&&<>
         <section className="founderHero">
           <div className="founderHeroCopy"><div className="eyebrow">SHRIKANTAI INNOVATION · PUNE</div><h2>Your business,<br/><em>always moving forward.</em></h2><p>A practical command centre to attract prospects, convert enquiries and deliver your digital services — even when you are away from your desk.</p><div className="founderHeroActions"><button className="primary" onClick={()=>setTab('discover')}>Find new customers <span>↗</span></button><button className="heroSecondary" onClick={()=>setTab('autopilot')}>Configure daily autopilot</button></div></div>
-          <div className="heroSignal"><span className="signalLabel">YOUR SALES PIPELINE</span><strong>{(counts?.pipelineValue??0).toLocaleString('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0})}</strong><small>Estimated open opportunity value</small><div className="signalDivider"/><div className="signalMini"><span>Active prospects</span><b>{counts?.leads??0}</b></div><div className="signalMini"><span>Deals won</span><b>{counts?.won??0}</b></div></div>
+          <div className="heroSignal"><span className="signalLabel">OPEN SALES PIPELINE</span><strong>{(counts?.pipelineValue??0).toLocaleString('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0})}</strong><small>Estimated open opportunity value</small><div className="signalDivider"/><div className="signalMini"><span>Active prospects</span><b>{counts?.leads??0}</b></div><div className="signalMini"><span>Deals won</span><b>{counts?.won??0}</b></div><div className="signalMini"><span>Active monthly retainers</span><b>{revenueData?.summary.subscriptions??0}</b></div></div>
         </section>
         <div className="founderMetrics">
+          <div><span>Cash collected</span><strong>{(revenueData?.summary.paid??0).toLocaleString('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0})}</strong><small>Payments recorded as received</small></div>
+          <div><span>Monthly recurring revenue</span><strong>{(revenueData?.summary.activeMrr??0).toLocaleString('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0})}</strong><small>Active client subscriptions</small></div>
           <div><span>CRM prospects</span><strong>{counts?.leads??0}</strong><small>Businesses in your pipeline</small></div>
           <div><span>Qualified leads</span><strong>{counts?.qualified??0}</strong><small>Ready for a sales conversation</small></div>
           <div><span>Proposal drafts</span><strong>{counts?.proposals??0}</strong><small>Offers prepared for prospects</small></div>

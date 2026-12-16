@@ -1,6 +1,33 @@
 const BASE = (import.meta as any).env?.VITE_API_URL || '';
 const TOKEN_KEY = 'shrikantai_growth_token';
+const REFRESH_KEY = 'shrikantai_growth_refresh';
 let token = sessionStorage.getItem(TOKEN_KEY) || '';
+let refreshToken = sessionStorage.getItem(REFRESH_KEY) || '';
+let refreshInFlight: Promise<boolean> | null = null;
+
+function setSession(access: string, refresh: string) {
+  token = access; refreshToken = refresh;
+  sessionStorage.setItem(TOKEN_KEY, access); sessionStorage.setItem(REFRESH_KEY, refresh);
+}
+function clearSession(notify = false) {
+  token = ''; refreshToken = '';
+  sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(REFRESH_KEY);
+  if (notify) window.dispatchEvent(new Event('shrikantai:unauthorized'));
+}
+async function renewSession(): Promise<boolean> {
+  if (!refreshToken) return false;
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      try {
+        const response = await fetch(`${BASE}/auth/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken }) });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.token || !data.refreshToken) return false;
+        setSession(data.token, data.refreshToken); return true;
+      } catch { return false; }
+    })().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
 
 export type LeadStatus = 'new' | 'qualified' | 'contacted' | 'proposal' | 'negotiation' | 'won' | 'lost';
 export type Lead = {
@@ -27,22 +54,29 @@ export type Followup = { id: string; leadId: string; leadName: string; note: str
 async function call<T>(path: string, options: { method?: string; body?: unknown; auth?: boolean } = {}): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (options.auth !== false && token) headers.Authorization = `Bearer ${token}`;
+  const request = () => fetch(`${BASE}${path}`, { method: options.method || (options.body ? 'POST' : 'GET'), headers: { ...headers, ...(token && options.auth !== false ? { Authorization: `Bearer ${token}` } : {}) }, ...(options.body ? { body: JSON.stringify(options.body) } : {}) });
   let response: Response;
-  try {
-    response = await fetch(`${BASE}${path}`, { method: options.method || (options.body ? 'POST' : 'GET'), headers, ...(options.body ? { body: JSON.stringify(options.body) } : {}) });
-  } catch { throw new Error('API connection failed. Check internet or Render service status.'); }
+  try { response = await request(); } catch { throw new Error('API connection failed. Check internet or Render service status.'); }
+  if (response.status === 401 && options.auth !== false) {
+    const renewed = await renewSession();
+    if (renewed) { try { response = await request(); } catch { throw new Error('API connection failed. Check internet or Render service status.'); } }
+    else { clearSession(true); throw new Error('Session expired. Please sign in again.'); }
+  }
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401 && options.auth !== false) { logout(); window.location.reload(); }
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
   return data as T;
 }
 
 export const login = async (user: string, password: string) => {
-  const result = await call<{ token: string; user: string }>('/auth/login', { body: { user, password }, auth: false });
-  token = result.token; sessionStorage.setItem(TOKEN_KEY, token); return result;
+  const result = await call<{ token: string; refreshToken: string; user: string }>('/auth/login', { body: { user, password }, auth: false });
+  setSession(result.token, result.refreshToken); return result;
 };
-export const logout = () => { token = ''; sessionStorage.removeItem(TOKEN_KEY); };
-export const isLoggedIn = () => Boolean(token);
+export const logout = () => {
+  const currentRefresh = refreshToken;
+  if (currentRefresh) void fetch(`${BASE}/auth/logout`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken: currentRefresh }) }).catch(() => undefined);
+  clearSession();
+};
+export const isLoggedIn = () => Boolean(token && refreshToken);
 export const getBootstrap = () => call<any>('/api/bootstrap');
 export const getLeads = (q = '', status = 'all', lang: MsgLang = 'en') => call<{ leads: Lead[] }>(`/api/leads?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}&lang=${lang}`);
 export const getOutreachQueue = (lang: MsgLang) => call<OutreachQueue>(`/api/outreach/queue?lang=${lang}`);
@@ -138,7 +172,14 @@ export const createImageVideo = async (file: File, caption: string) => {
     throw new Error('API connection failed. Check internet or Render service status.');
   }
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401) { logout(); window.location.reload(); }
+  if (response.status === 401) {
+    const renewed = await renewSession();
+    if (renewed) {
+      headers.Authorization = `Bearer ${token}`;
+      try { response = await fetch(`${BASE}/api/social/video/image?caption=${encodeURIComponent(caption)}`, { method: 'POST', headers, body: file }); }
+      catch { throw new Error('API connection failed. Check internet or Render service status.'); }
+    } else { clearSession(true); throw new Error('Session expired. Please sign in again.'); }
+  }
   if (!response.ok) throw new Error(data.error || `Image video request failed (${response.status})`);
   return data as { ok: boolean; post: SocialPost };
 };

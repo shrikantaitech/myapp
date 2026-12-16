@@ -65,7 +65,7 @@ const defaultAutopilot = () => ({
   runs: []
 });
 function servicesPlaceholder() { return process.env.COMPANY_SERVICES?.split(',')[0]?.trim() || 'AI Agents & Business Automation'; }
-const emptyDb = () => ({ leads: [], proposals: [], followups: [], activity: [], rejected: [], autopilot: defaultAutopilot() });
+const emptyDb = () => ({ leads: [], proposals: [], followups: [], activity: [], rejected: [], refreshSessions: [], autopilot: defaultAutopilot() });
 let db = emptyDb();
 try {
   if (fs.existsSync(dbFile)) { const loaded = JSON.parse(fs.readFileSync(dbFile, 'utf8')); db = { ...emptyDb(), ...loaded, autopilot: { ...defaultAutopilot(), ...(loaded.autopilot || {}) } }; }
@@ -108,6 +108,21 @@ const save = () => {
 };
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
+const hashRefreshToken = value => crypto.createHash('sha256').update(value).digest('hex');
+const createRefreshSession = user => {
+  db.refreshSessions ||= [];
+  const timestamp = Date.now();
+  db.refreshSessions = db.refreshSessions.filter(x => Date.parse(x.expiresAt) > timestamp);
+  const userSessions = db.refreshSessions.filter(x => x.user === user).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  while (userSessions.length >= 5) {
+    const oldest = userSessions.shift();
+    db.refreshSessions = db.refreshSessions.filter(x => x.tokenHash !== oldest.tokenHash);
+  }
+  const refreshToken = crypto.randomBytes(48).toString('base64url');
+  db.refreshSessions.push({ tokenHash: hashRefreshToken(refreshToken), user, role: 'admin', expiresAt: new Date(timestamp + 30 * 86400000).toISOString(), createdAt: now() });
+  return refreshToken;
+};
+const accessToken = user => jwt.sign({ sub: user, role: 'admin' }, JWT_SECRET, { expiresIn: '15m' });
 const log = (event, details = {}) => {
   db.activity.unshift({ id: id(), event, at: now(), ...details });
   db.activity = db.activity.slice(0, 250);
@@ -124,7 +139,37 @@ app.post('/auth/login', rateLimit({ windowMs: 15 * 60_000, limit: 8, standardHea
   const ok = typeof user === 'string' && typeof password === 'string' && user === ADMIN_USER && await bcrypt.compare(password, ADMIN_HASH);
   if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
   log('login', { user: ADMIN_USER });
-  res.json({ token: jwt.sign({ sub: user }, JWT_SECRET, { expiresIn: '12h' }), user });
+  const refreshToken = createRefreshSession(user);
+  save();
+  res.json({ token: accessToken(user), refreshToken, user });
+});
+
+app.post('/auth/refresh', rateLimit({ windowMs: 15 * 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }), (req, res) => {
+  const raw = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : '';
+  if (!raw || raw.length > 256) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+  db.refreshSessions ||= [];
+  const digest = hashRefreshToken(raw);
+  const index = db.refreshSessions.findIndex(x => x.tokenHash === digest);
+  const session = index >= 0 ? db.refreshSessions[index] : null;
+  if (!session || Date.parse(session.expiresAt) <= Date.now()) {
+    if (index >= 0) { db.refreshSessions.splice(index, 1); save(); }
+    return res.status(401).json({ error: 'Session expired. Please sign in again.' });
+  }
+  db.refreshSessions.splice(index, 1); // rotate: a refresh token can be used only once
+  const nextRefreshToken = createRefreshSession(session.user);
+  save();
+  res.json({ token: accessToken(session.user), refreshToken: nextRefreshToken, user: session.user });
+});
+
+app.post('/auth/logout', (req, res) => {
+  const raw = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : '';
+  if (raw) {
+    db.refreshSessions ||= [];
+    const digest = hashRefreshToken(raw);
+    db.refreshSessions = db.refreshSessions.filter(x => x.tokenHash !== digest);
+    save();
+  }
+  res.json({ ok: true });
 });
 
 const auth = (req, res, next) => {
@@ -132,6 +177,7 @@ const auth = (req, res, next) => {
     const header = req.headers.authorization || '';
     if (!header.startsWith('Bearer ')) throw new Error('Missing token');
     req.user = jwt.verify(header.slice(7), JWT_SECRET);
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Insufficient permissions.' });
     next();
   } catch { res.status(401).json({ error: 'Session expired. Please sign in again.' }); }
 };
@@ -736,12 +782,6 @@ app.use((err, _req, res, _next) => {
   const status = err.message === 'Origin not allowed' ? 403 : err.status || 500;
   res.status(status).json({ error: status === 403 ? 'Request blocked by security policy.' : status < 500 ? 'Invalid request.' : 'Server error. Please retry.' });
 });
-app.listen(PORT, () => {
-  console.log(`ShrikantAI Growth OS API listening on ${PORT}; data directory: ${DATA_DIR}`);
-  void maybeScheduleAutopilot('startup');
-  setInterval(() => void maybeScheduleAutopilot('scheduler'), 60_000).unref();
-});
-
 // Revenue desk: manual payment ledger, recurring service plans, and a deterministic first-response sales assistant.
 const ensureRevenue = () => {
   db.payments ||= [];
@@ -799,4 +839,12 @@ app.post('/api/sales/assistant', (req, res) => {
   const record = { id: id(), customer, message, reply, service: match?.service || '', intent, createdAt: now(), reviewed: false };
   db.salesConversations.unshift(record); db.salesConversations = db.salesConversations.slice(0, 200); save();
   res.json({ conversation: record, disclaimer: 'Suggested draft only. A human must review it before sending. This assistant does not diagnose, promise pricing or send messages automatically.' });
+});
+
+
+// Start only after every route and middleware has been registered.
+app.listen(PORT, () => {
+  console.log(`ShrikantAI Growth OS API listening on ${PORT}; data directory: ${DATA_DIR}`);
+  void maybeScheduleAutopilot('startup');
+  setInterval(() => void maybeScheduleAutopilot('scheduler'), 60_000).unref();
 });
