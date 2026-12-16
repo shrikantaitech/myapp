@@ -223,4 +223,15 @@ export type SalesPitch = {
   disclaimer: string;
 };
 export const generateSalesPitch = (leadId: string) => call<SalesPitch>('/api/sales/pitch', { method: 'POST', body: { leadId } });
+export type AcquisitionAudit = {
+  lead: { id: string; name: string }; mode: 'rules' | 'ai-assisted'; provider?: string; generatedAt: string;
+  report: {
+    executiveSummary: string; observedFacts: string[];
+    opportunities: { area: string; hypothesis: string; validation: string }[];
+    recommendedService: string; discoveryQuestions: string[]; experiment: string[];
+    proposalOutline: string[]; confidence: string; caveats: string[];
+  };
+  disclaimer: string;
+};
+export const createAcquisitionAudit = (leadId: string) => call<AcquisitionAudit>(`/api/acquisition/audit/${encodeURIComponent(leadId)}`, { method: 'POST', body: {} });
 

@@ -366,6 +366,67 @@ app.post('/api/sales/pitch', rateLimit({ windowMs: 10 * 60_000, limit: 30, stand
   res.json({ lead: { id: lead.id, name: lead.name }, mode, provider, generatedAt: now(), draft, disclaimer: 'Draft only. Verify every detail, personalize it using your real conversation, and obtain approval before sending. This endpoint never sends messages.' });
 });
 
+// Founder acquisition audit: a structured opportunity brief based only on saved CRM facts.
+// It is not a live website scan, SEO audit, or proof of a prospect's buying intent.
+app.post('/api/acquisition/audit/:id', rateLimit({ windowMs: 10 * 60_000, limit: 25, standardHeaders: 'draft-7', legacyHeaders: false }), async (req, res) => {
+  const lead = db.leads.find(item => item.id === safeText(req.params.id, 100));
+  if (!lead) return res.status(404).json({ error: 'Prospect not found in your CRM.' });
+  const context = {
+    businessName: safeText(lead.name, 160), industry: safeText(lead.industry, 100) || 'Not specified',
+    location: safeText(lead.location, 160), website: safeText(lead.website, 300),
+    emailPublished: Boolean(safeText(lead.email, 180)), phonePublished: Boolean(safeText(lead.phone, 80)),
+    statedNeed: safeText(lead.need, 700), recordedEvidence: safeText(lead.evidence, 700),
+    sourceUrl: safeText(lead.sourceUrl, 400), verifiedAt: safeText(lead.verifiedAt, 60),
+    fitScore: Math.max(0, Math.min(100, Number(lead.fitScore) || 0)),
+    salesStage: safeText(lead.status, 30), company: COMPANY_NAME, services
+  };
+  const fallback = {
+    executiveSummary: `${context.businessName} is a potential ${context.industry} prospect in ${context.location || 'an unconfirmed location'}. The CRM currently contains limited information, so validate the business's priorities before proposing a solution.`,
+    observedFacts: [
+      `Industry recorded: ${context.industry}.`,
+      `Website recorded: ${context.website || 'No website URL recorded in CRM.'}.`,
+      `Public contact details recorded: ${context.phonePublished ? 'phone' : ''}${context.phonePublished && context.emailPublished ? ' and ' : ''}${context.emailPublished ? 'email' : ''}${!context.phonePublished && !context.emailPublished ? 'none' : ''}.`,
+      context.recordedEvidence ? `Existing CRM evidence: ${context.recordedEvidence}` : 'No additional verified evidence recorded.'
+    ],
+    opportunities: [
+      { area: 'Enquiry capture', hypothesis: 'A simple enquiry journey may help make it easier for prospective customers to contact the business.', validation: 'Ask which channels currently bring enquiries and where enquiries are recorded.' },
+      { area: 'Response and follow-up', hypothesis: 'A consistent response and follow-up workflow may reduce manual coordination.', validation: 'Ask who responds to new enquiries, typical response time and how follow-ups are tracked.' },
+      { area: 'Online presence', hypothesis: 'The business may benefit from reviewing how clearly its services and contact options are presented online.', validation: 'Review the public website together with the business owner; no live website scan was performed by this report.' }
+    ],
+    recommendedService: 'Discovery call first; recommend website, WhatsApp automation or CRM only after a confirmed need.',
+    discoveryQuestions: ['How do new customers currently discover and contact your business?', 'Where do you record enquiries and follow-ups today?', 'What is the one improvement you would prioritize this quarter?', 'Who would evaluate and approve a solution, and what budget or timeline should we plan around?'],
+    experiment: ['Agree on one measurable enquiry or follow-up problem.', 'Record a baseline for the current process with the prospect.', 'Run a small, time-boxed workflow pilot with the prospect’s approval.', 'Review actual results together before discussing a paid rollout.'],
+    proposalOutline: ['Confirmed business problem and current workflow', 'Agreed scope and exclusions', 'Implementation timeline and responsibilities', 'One-time and recurring fees, with assumptions', 'Success measures, support terms and review date'],
+    confidence: 'Low until the prospect confirms a business problem and the relevant workflow.',
+    caveats: ['This report uses saved CRM information only.', 'No live website, SEO, social profile, traffic, competitor or patient-volume audit was performed.', 'Opportunity statements are hypotheses, not claims about this business.', 'No buying intent, revenue impact or conversion outcome is guaranteed.']
+  };
+  let report = fallback, mode = 'rules', provider = '';
+  if (aiConfigured()) {
+    const ai = await askJson(
+      'You are a careful B2B growth consultant for an Indian small technology company. Produce a practical prospect opportunity brief using ONLY supplied CRM facts. Never claim you visited or scanned a website. Never invent website features, SEO rankings, traffic, social activity, patient counts, revenue, pain points, competitors, buying intent or outcomes. Separate observed facts from hypotheses and give a validation question for each hypothesis. Recommend discovery before selling. No guarantees, medical claims, pressure or fabricated personalization. Return JSON: executiveSummary string; observedFacts array of strings; opportunities array of objects {area,hypothesis,validation}; recommendedService string; discoveryQuestions array of strings; experiment array of strings; proposalOutline array of strings; confidence string; caveats array of strings.',
+      JSON.stringify(context)
+    );
+    if (ai?.data) {
+      const d = ai.data;
+      const strings = (v, max, limit) => Array.isArray(v) ? v.slice(0, limit).map(x => safeText(x, max)).filter(Boolean) : [];
+      const opportunities = Array.isArray(d.opportunities) ? d.opportunities.slice(0, 5).map(x => ({ area: safeText(x?.area, 100), hypothesis: safeText(x?.hypothesis, 350), validation: safeText(x?.validation, 350) })).filter(x => x.area && x.hypothesis && x.validation) : [];
+      report = {
+        executiveSummary: safeText(d.executiveSummary, 700) || fallback.executiveSummary,
+        observedFacts: strings(d.observedFacts, 300, 8).length ? strings(d.observedFacts, 300, 8) : fallback.observedFacts,
+        opportunities: opportunities.length ? opportunities : fallback.opportunities,
+        recommendedService: safeText(d.recommendedService, 350) || fallback.recommendedService,
+        discoveryQuestions: strings(d.discoveryQuestions, 300, 7).length ? strings(d.discoveryQuestions, 300, 7) : fallback.discoveryQuestions,
+        experiment: strings(d.experiment, 300, 6).length ? strings(d.experiment, 300, 6) : fallback.experiment,
+        proposalOutline: strings(d.proposalOutline, 250, 7).length ? strings(d.proposalOutline, 250, 7) : fallback.proposalOutline,
+        confidence: safeText(d.confidence, 250) || fallback.confidence,
+        caveats: strings(d.caveats, 250, 6).length ? strings(d.caveats, 250, 6) : fallback.caveats
+      };
+      mode = 'ai-assisted'; provider = ai.provider || '';
+    }
+  }
+  res.json({ lead: { id: lead.id, name: lead.name }, mode, provider, generatedAt: now(), report, disclaimer: 'Internal sales research aid only. Validate all hypotheses with the business before preparing or sending a proposal.' });
+});
+
 app.get('/api/leads', (req, res) => {
   const q = safeText(req.query.q, 120).toLowerCase();
   const status = safeText(req.query.status, 30);
