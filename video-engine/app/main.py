@@ -15,8 +15,9 @@ from PIL import Image, ImageDraw, ImageFont
 APP_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = Path(os.getenv("VIDEO_OUTPUT_DIR", str(APP_DIR / "output"))).resolve()
 WORK_DIR = Path(os.getenv("VIDEO_WORK_DIR", str(APP_DIR / "work"))).resolve()
-WIDTH, HEIGHT = 1080, 1920
-FPS = 30
+WIDTH  = int(os.getenv("VIDEO_WIDTH",  "720"))
+HEIGHT = int(os.getenv("VIDEO_HEIGHT", "1280"))
+FPS    = int(os.getenv("VIDEO_FPS",    "24"))
 FFMPEG = os.getenv("FFMPEG_BINARY", "ffmpeg")
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -124,18 +125,21 @@ def render_scene(text_value: str, index: int, total: int, output: Path):
     draw.text((108, HEIGHT - 188), "DM GROWTH  •  SHRIKANTAI INNOVATIONS", font=load_latin_font(34, True), fill=(91, 235, 198))
     image.save(output, quality=94)
 
-
 def run_ffmpeg(args, timeout=240):
     if not shutil.which(FFMPEG):
         raise HTTPException(status_code=503, detail="FFmpeg is not installed on the video engine host.")
+    # free tier साठी threads + low memory
+    final_args = ["-threads", "1", "-filter_threads", "1"] + args
     try:
-        subprocess.run([FFMPEG, "-y", *args], check=True, capture_output=True, text=True, timeout=timeout)
+        subprocess.run(
+            [FFMPEG, "-y", *final_args],
+            check=True, capture_output=True, text=True, timeout=timeout
+        )
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="Video rendering timed out.")
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or "FFmpeg rendering failed.")[-1200:]
         raise HTTPException(status_code=500, detail=detail)
-
 
 @app.get("/health")
 def health():
@@ -206,7 +210,10 @@ async def image_video(request: Request):
             "-vf",
             f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
             f"crop={WIDTH}:{HEIGHT},"
-            "zoompan=z='min(zoom+0.0012,1.12)':"
+            f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
+f"crop={WIDTH}:{HEIGHT},"
+f"zoompan=z='min(zoom+0.0008,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+f"d=1:s={WIDTH}x{HEIGHT}:fps={FPS},format=yuv420p"
             "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d=1:s={WIDTH}x{HEIGHT}:fps={FPS},format=yuv420p",
             "-t", "6", "-an", "-c:v", "libx264", "-preset", "veryfast",
