@@ -306,14 +306,20 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
       // 5b. burn captions + visuals one scene at a time. libass keeps a large bitmap cache for the whole
       // process; a separate short process per scene keeps peak memory well under a 512 MB instance.
       const segments = [];
+      // libass caches a bitmap per animated frame, so memory grows with segment length: cap each process at
+      // CAPTION_CHUNK seconds (a whole number of frames, so chunk joins stay frame-exact).
+      const CAPTION_CHUNK = Number(process.env.REEL_CAPTION_CHUNK_SEC) > 0 ? Math.round(Number(process.env.REEL_CAPTION_CHUNK_SEC) * 24) / 24 : 1;
       for (let i = 0; i < timeline.length; i++) {
         const { start, end } = timeline[i];
-        const seg = path.join(dir, `seg-${i}.mp4`);
-        const fade = i === timeline.length - 1 ? `,fade=t=out:st=${(total - 0.4).toFixed(3)}:d=0.4` : '';
-        await runFfmpeg([...light, '-ss', start.toFixed(4), '-copyts', '-i', joined, '-t', (end - start).toFixed(4),
-          '-vf', `ass=${ass.replace(/:/g, '\\:')}:fontsdir=${fontDir}${fade},setpts=PTS-STARTPTS`,
-          '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-threads', '1', '-pix_fmt', 'yuv420p', seg]);
-        segments.push(seg);
+        for (let from = start, n = 0; end - from > 1 / 48; from += CAPTION_CHUNK, n++) {
+          const to = Math.min(end, from + CAPTION_CHUNK);
+          const seg = path.join(dir, `seg-${i}-${n}.mp4`);
+          const fade = i === timeline.length - 1 && end - to <= 1 / 48 ? `,fade=t=out:st=${(total - 0.4).toFixed(3)}:d=0.4` : '';
+          await runFfmpeg([...light, '-ss', from.toFixed(4), '-copyts', '-i', joined, '-t', (to - from).toFixed(4),
+            '-vf', `ass=${ass.replace(/:/g, '\\:')}:fontsdir=${fontDir}${fade},setpts=PTS-STARTPTS`,
+            '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-threads', '1', '-pix_fmt', 'yuv420p', seg]);
+          segments.push(seg);
+        }
       }
       fs.rmSync(joined, { force: true });
       const list = path.join(dir, 'segments.txt');
