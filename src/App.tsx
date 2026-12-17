@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  createFollowup, createLead, createProposal, deleteLead, discover, getBootstrap,
+  createFollowup, createLead, createProposal, deleteLead, getBootstrap,
   getFollowups, getLeads, getProposals, health, isLoggedIn,
   login, logout, updateFollowup, updateLead, updateProposal, getAutopilot, saveAutopilot, runAutopilotNow
 } from './lib/api';
 import type { Followup, Lead, LeadStatus, Proposal, AutopilotSettings, AutopilotRun } from './lib/api';
 import './App.css';
+import './DesignSystem.css';
+import DiscoverChat from './DiscoverChat';
+import './Home.css';
 import Priority from './Priority';
 import Growth from './Growth';
 import Social from './Social';
@@ -30,6 +33,14 @@ function NavIcon({name}:{name:string}) {
   return <svg viewBox="0 0 24 24" aria-hidden="true">{paths[name]||paths.overview}</svg>;
 }
 
+const dockIcons: Record<string, string> = {
+  overview: 'M3 11.5 12 4l9 7.5M5.5 10v9.5h4.5v-5.5h4v5.5h4.5V10',
+  leads: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM2.5 20c0-3.6 2.9-6 6.5-6s6.500 2.400 6.500 6M16 4.500a3.200 3.200 0 0 1 0 6.200M18 14.500c2.100.800 3.500 2.800 3.500 5.500',
+  discover: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14ZM16 16l4.500 4.500M11 8v6M8 11h6',
+  insights: 'M4 20V11M10 20V4M16 20v-6M22 20H2',
+  more: 'M4 7h16M4 12h16M4 17h10',
+};
+
 export default function App() {
   const [authed, setAuthed] = useState(isLoggedIn());
   const [tab, setTab] = useState<Tab>('overview');
@@ -37,9 +48,9 @@ export default function App() {
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null); const [leads, setLeads] = useState<Lead[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]); const [followups, setFollowups] = useState<Followup[]>([]);
+  const [limit, setLimit] = useState(15);
   const [apiOk, setApiOk] = useState<boolean | null>(null); const [query, setQuery] = useState(''); const [filter, setFilter] = useState('all');
-  const [city, setCity] = useState('Pune, Maharashtra, India'); const [service, setService] = useState('AI Agents & Business Automation');
-  const [industry, setIndustry] = useState('Clinics, hospitals, real estate, local businesses and SMEs'); const [found, setFound] = useState<Lead[]>([]);
+  const [service, setService] = useState('AI Agents & Business Automation');
   const [selectedLead, setSelectedLead] = useState(''); const [proposalService, setProposalService] = useState('');
   const [offer, setOffer] = useState('Free 20-minute discovery call and a tailored solution outline');
   const [proposalText, setProposalText] = useState(''); const [proposalId, setProposalId] = useState('');
@@ -71,12 +82,6 @@ export default function App() {
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
-  const runDiscovery = async () => {
-    setBusy(true); setError(''); setNotice(''); setFound([]);
-    try { const r = await discover({ city, service, industry, count: 50 }); setFound(r.added); setNotice(`${r.added.length} new opportunities saved. Verify evidence before contacting.`); await refresh(); }
-    catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
-  };
   const makeProposal = async () => {
     setBusy(true); setError('');
     try { const r = await createProposal(selectedLead, proposalService, offer); setProposalId(r.proposal.id); setProposalText(r.proposal.content); setNotice('Proposal draft created. Review and edit before sending.'); await refresh(); setTab('proposals'); }
@@ -104,35 +109,65 @@ export default function App() {
     <aside className="sidebar"><div className="sideBrand"><img className="brandMarkImage" src="/shrikantai-growth-symbol.png" alt=""/><div><b>ShrikantAI</b><small>GROWTH OS · PUNE</small></div></div><div className="workspaceTag"><span className="liveDot"/> Founder workspace</div><div className="navCaption">WORKSPACE</div><nav>{nav.filter(n=>n.id!=='more').map(n=><button key={n.id} className={tab===n.id?'active':''} onClick={()=>setTab(n.id)}><span className="navIcon"><NavIcon name={n.icon}/></span>{n.label}{n.id==='followups'&&counts?.followupsDue? <i>{counts.followupsDue}</i>:null}</button>)}</nav><div className="sideBottom"><div className="sideStatus"><span className={apiOk?'liveDot':'warnDot'}/>{apiOk?'API connected':'API unavailable'}</div><button className="logout" onClick={signOut}>↪ Sign out</button><small>Private · Admin access</small></div></aside>
     <main className="main"><header className="topbar"><div><div className="crumb">SHRIKANTAI INNOVATION <span>/</span> {(nav.find(n=>n.id===tab)?.label || (tab==='autopilot'?'AUTOPILOT':tab==='proposals'?'PROPOSALS':'FOLLOW-UPS')).toUpperCase()}</div><h1>{tab==='overview'?'Home':tab==='more'?'More tools':tab==='insights'?'Insights':tab==='social'?'Instagram agent':tab==='autopilot'?'Autopilot':tab==='discover'?'Discover businesses':tab==='leads'?'Your leads':tab==='proposals'?'Proposals':'Follow-ups'}</h1></div><div className="topActions"><div className="today">{new Date().toLocaleDateString('en-IN',{weekday:'short',day:'2-digit',month:'short'})}</div><div className="avatar">S</div></div></header>
       {error&&<div className="alert error">{error}<button onClick={()=>setError('')}>×</button></div>}{notice&&<div className="alert success">{notice}<button onClick={()=>setNotice('')}>×</button></div>}
-      {tab==='overview'&&<>
-        <section className="simpleWelcome"><div><div className="eyebrow">YOUR WORKSPACE</div><h2>Grow your business.<br/><em>One step at a time.</em></h2><p>Find potential customers, track conversations and follow up.</p><button className="primary" onClick={()=>setTab('discover')}>Find businesses <span>→</span></button></div></section>
-        <div className="simpleStats"><div><strong>{counts?.leads??0}</strong><span>Leads</span></div><div><strong>{counts?.proposals??0}</strong><span>Proposals</span></div><div><strong>{counts?.followupsDue??0}</strong><span>Due follow-ups</span></div></div>
-        <Priority />
-        <section className="panel simpleNext"><div><div className="eyebrow">NEXT STEP</div><h3>What would you like to do?</h3></div><button className="simpleAction" onClick={()=>setTab('discover')}><span className="actionIcon"><NavIcon name="search"/></span><span><b>Find new businesses</b><small>Discover potential customers</small></span><strong>→</strong></button><button className="simpleAction" onClick={()=>setTab('leads')}><span className="actionIcon"><NavIcon name="users"/></span><span><b>View my leads</b><small>Manage your sales pipeline</small></span><strong>→</strong></button><button className="simpleAction" onClick={()=>setTab('more')}><span className="actionIcon"><NavIcon name="file"/></span><span><b>More tools</b><small>Proposals, reminders and autopilot</small></span><strong>→</strong></button></section>
-      </>}
+      {tab==='overview'&&<div className="home">
+        <div className="summary"><p>{counts?.followupsDue?`${counts.followupsDue} follow-up${counts.followupsDue===1?'':'s'} due today`:'No follow-ups due today'}</p><button className="primary" onClick={()=>setTab(counts?.followupsDue?'followups':'discover')}>{counts?.followupsDue?'See follow-ups':'Find businesses'}</button></div>
+        <dl className="tally"><div><dt>Prospects</dt><dd>{counts?.leads??0}</dd></div><div><dt>Proposals</dt><dd>{counts?.proposals??0}</dd></div><div><dt>Deals won</dt><dd>{counts?.won??0}</dd></div><div><dt>Follow-ups</dt><dd>{counts?.followupsDue??0}</dd></div></dl>
+        <div className="homePriority"><Priority leads={leads} /></div>
+      </div>}
       {tab==='insights'&&<Growth />}
       {tab==='social'&&<Social />}
-      {tab==='more'&&<section className="morePage"><div className="eyebrow">WORKSPACE TOOLS</div><h2>More tools</h2><p className="muted">Open a tool only when you need it.</p><button className="simpleAction" onClick={()=>setTab('proposals')}><span className="actionIcon"><NavIcon name="file"/></span><span><b>Proposals</b><small>Create and manage proposal drafts</small></span><strong>→</strong></button><button className="simpleAction" onClick={()=>setTab('followups')}><span className="actionIcon"><NavIcon name="clock"/></span><span><b>Follow-ups</b><small>Manage reminders and next actions</small></span><strong>→</strong></button><button className="simpleAction" onClick={()=>setTab('autopilot')}><span className="actionIcon"><NavIcon name="spark"/></span><span><b>Autopilot</b><small>Configure free business discovery</small></span><strong>→</strong></button><button className="simpleAction" onClick={()=>setTab('social')}><span className="actionIcon"><NavIcon name="spark"/></span><span><b>Instagram agent</b><small>Plan, approve and auto publish</small></span><strong>→</strong></button><button className="simpleAction" onClick={signOut}><span className="actionIcon">↪</span><span><b>Sign out</b><small>Leave your private workspace</small></span><strong>→</strong></button></section>}
+      {tab==='more'&&<section className="morePage"><button className="simpleAction" onClick={()=>setTab('proposals')}><span className="actionIcon"><NavIcon name="file"/></span><span><b>Proposals</b><small>{proposals.length} drafts</small></span><strong>›</strong></button><button className="simpleAction" onClick={()=>setTab('followups')}><span className="actionIcon"><NavIcon name="clock"/></span><span><b>Follow-ups</b><small>{counts?.followupsDue?`${counts.followupsDue} due today`:'Nothing due today'}</small></span><strong>›</strong></button><button className="simpleAction" onClick={()=>setTab('autopilot')}><span className="actionIcon"><NavIcon name="spark"/></span><span><b>Autopilot</b><small>{autopilot?.enabled?`Runs daily at ${autopilot.runAt}`:'Paused'}</small></span><strong>›</strong></button><button className="simpleAction" onClick={()=>setTab('social')}><span className="actionIcon"><NavIcon name="spark"/></span><span><b>Instagram agent</b><small>Plan, approve and auto publish</small></span><strong>›</strong></button><button className="simpleAction signOut" onClick={signOut}><span className="actionIcon">↪</span><span><b>Sign out</b></span><strong>›</strong></button></section>}
       {tab==='autopilot'&&autopilot&&<>
-        <section className="welcome autopilotWelcome"><div><div className="eyebrow">AUTONOMOUS GROWTH ENGINE</div><h2>Discover while<br/><em>you focus on delivery.</em></h2><p>Daily public-data business discovery across India and international markets. Every finding is saved to your CRM for review.</p><div className="welcomeActions"><button className="primary" onClick={executeAutopilot} disabled={busy||autopilotRunning}>{busy||autopilotRunning?'Running research…':'Run autopilot now ↗'}</button><span className={`autopilotState ${autopilot.enabled?'isOn':''}`}>{autopilot.enabled?'Scheduled autopilot enabled':'Scheduled autopilot paused'}</span></div></div><div className="welcomeOrb"><div className="orbCore">S<span>AI</span></div><div className="orbRing ring1"/><div className="orbRing ring2"/><div className="orbLabel">DAILY<br/>MARKET SCAN</div></div></section>
-        <div className="metricGrid"><Metric label="Markets in rotation" value={autopilot.markets.length} hint="India + international" icon="◎"/><Metric label="Markets per run" value={autopilot.dailyTargets} hint="Rotating daily selection" icon="↻"/><Metric label="New leads last run" value={autopilotRuns[0]?.added??0} hint={autopilotRuns[0]?.status||'No run yet'} icon="＋"/><Metric label="Run history" value={autopilotRuns.length} hint="Most recent 30 runs" icon="◷"/></div>
-        <section className="panel formPanel"><div className="panelHead"><div><div className="eyebrow">SCHEDULE & GUARDRAILS</div><h3>Autopilot settings</h3></div><label className="toggleLabel"><input type="checkbox" checked={autopilot.enabled} onChange={e=>updateAutopilot({enabled:e.target.checked})}/> Enable daily autopilot</label></div><p className="muted">Runs research only. It never sends emails, WhatsApp messages, calls, or proposals automatically.</p><div className="formGrid"><label>Daily run time (India time)<input type="time" value={autopilot.runAt} onChange={e=>setAutopilot({...autopilot,runAt:e.target.value})}/></label><label>Markets per daily run<select value={autopilot.dailyTargets} onChange={e=>setAutopilot({...autopilot,dailyTargets:Number(e.target.value)})}><option value={1}>1 market</option><option value={2}>2 markets</option><option value={3}>3 markets</option><option value={4}>4 markets</option><option value={5}>5 markets</option></select></label><label>Leads to research per market<select value={autopilot.countPerMarket} onChange={e=>setAutopilot({...autopilot,countPerMarket:Number(e.target.value)})}><option value={3}>3 prospects</option><option value={4}>4 prospects</option><option value={5}>5 prospects</option></select></label><label>Service to promote<select value={autopilot.service} onChange={e=>setAutopilot({...autopilot,service:e.target.value})}>{(bootstrap?.services||[autopilot.service]).map(s=><option key={s}>{s}</option>)}</select></label><label className="span2">Ideal customer industries<input value={autopilot.industry} onChange={e=>setAutopilot({...autopilot,industry:e.target.value})}/></label><label className="span2">Market rotation (one location per line)<textarea rows={6} value={marketsText} onChange={e=>setMarketsText(e.target.value)} placeholder={'Pune, India\nLondon, United Kingdom'}/></label></div><div className="inlineActions"><button className="secondary" disabled={busy} onClick={()=>updateAutopilot({runAt:autopilot.runAt,dailyTargets:autopilot.dailyTargets,countPerMarket:autopilot.countPerMarket,service:autopilot.service,industry:autopilot.industry,markets:marketsText.split('\n').map(x=>x.trim()).filter(Boolean)})}>Save settings</button><button className="primary" disabled={busy||autopilotRunning} onClick={executeAutopilot}>Run now ↗</button></div><div className="autopilotNote">Next scheduled scan: {autopilot.enabled?`${autopilot.runAt} ${autopilot.timezone} (best effort while the Render service is awake)`:'Enable the scheduler to activate daily scans.'} · Last run: {autopilot.lastRunAt?new Date(autopilot.lastRunAt).toLocaleString('en-IN'):'Never'}</div></section>
-        <section className="panel"><div className="panelHead"><div><div className="eyebrow">EXECUTION LOG</div><h3>Recent autopilot runs</h3></div><span className="countPill">{autopilotRuns.length} runs</span></div>{autopilotRuns.length?autopilotRuns.map(run=><div className="autopilotRunRow" key={run.id}><div className="runStatusDot" data-status={run.status}/><div className="grow"><b>{new Date(run.startedAt).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}</b><small>{run.report||run.markets.map(m=>`${m.city}: ${m.added} added`).join(' · ')||'No market details'}{run.errors.length?` · ${run.errors.length} issue(s)`:''}</small></div><span className={`status ${run.status==='completed'?'won':run.status==='failed'?'lost':'new'}`}>{run.status}</span><strong>{run.added} leads</strong></div>):<Empty title="No autopilot runs yet" text="Save your market rotation and run the first research cycle."/>}</section>
+        <section className="panel pilot">
+          <label className="pilotSwitch"><span><b>{autopilot.enabled?'Autopilot is on':'Autopilot is off'}</b><small>{autopilot.enabled?`Finds new businesses daily at ${autopilot.runAt}`:'Turn on to find new businesses daily'}</small></span><input type="checkbox" role="switch" checked={autopilot.enabled} disabled={busy} onChange={e=>updateAutopilot({enabled:e.target.checked})}/></label>
+          <p>{autopilotRuns.length?`Last run added ${autopilotRuns[0].added} leads (${autopilotRuns[0].status}).`:'No runs yet.'}</p>
+          <button className="primary" onClick={executeAutopilot} disabled={busy||autopilotRunning}>{busy||autopilotRunning?'Running…':'Run now'}</button>
+          <small>Research only. It never sends messages or proposals.</small>
+        </section>
+        <details className="panel pilotMore"><summary>Settings</summary><div className="formGrid"><label>Daily run time (India time)<input type="time" value={autopilot.runAt} onChange={e=>setAutopilot({...autopilot,runAt:e.target.value})}/></label><label>Markets per daily run<select value={autopilot.dailyTargets} onChange={e=>setAutopilot({...autopilot,dailyTargets:Number(e.target.value)})}><option value={1}>1 market</option><option value={2}>2 markets</option><option value={3}>3 markets</option><option value={4}>4 markets</option><option value={5}>5 markets</option></select></label><label>Leads to research per market<select value={autopilot.countPerMarket} onChange={e=>setAutopilot({...autopilot,countPerMarket:Number(e.target.value)})}><option value={3}>3 prospects</option><option value={4}>4 prospects</option><option value={5}>5 prospects</option></select></label><label>Service to promote<select value={autopilot.service} onChange={e=>setAutopilot({...autopilot,service:e.target.value})}>{(bootstrap?.services||[autopilot.service]).map(s=><option key={s}>{s}</option>)}</select></label><label className="span2">Ideal customer industries<input value={autopilot.industry} onChange={e=>setAutopilot({...autopilot,industry:e.target.value})}/></label><label className="span2">Market rotation (one location per line)<textarea rows={6} value={marketsText} onChange={e=>setMarketsText(e.target.value)} placeholder={'Pune, India\nLondon, United Kingdom'}/></label></div><div className="inlineActions"><button className="secondary" disabled={busy} onClick={()=>updateAutopilot({runAt:autopilot.runAt,dailyTargets:autopilot.dailyTargets,countPerMarket:autopilot.countPerMarket,service:autopilot.service,industry:autopilot.industry,markets:marketsText.split('\n').map(x=>x.trim()).filter(Boolean)})}>Save settings</button></div><div className="autopilotNote">Next scheduled scan: {autopilot.enabled?`${autopilot.runAt} ${autopilot.timezone} (best effort while the Render service is awake)`:'Enable the scheduler to activate daily scans.'} · Last run: {autopilot.lastRunAt?new Date(autopilot.lastRunAt).toLocaleString('en-IN'):'Never'}</div></details>
+        <details className="panel pilotMore"><summary>Past runs ({autopilotRuns.length})</summary>{autopilotRuns.length?autopilotRuns.map(run=><div className="autopilotRunRow" key={run.id}><div className="runStatusDot" data-status={run.status}/><div className="grow"><b>{new Date(run.startedAt).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}</b><small>{run.report||run.markets.map(m=>`${m.city}: ${m.added} added`).join(' · ')||'No market details'}{run.errors.length?` · ${run.errors.length} issue(s)`:''}</small></div><span className={`status ${run.status==='completed'?'won':run.status==='failed'?'lost':'new'}`}>{run.status}</span><strong>{run.added} leads</strong></div>):<Empty title="No autopilot runs yet" text="Save your market rotation and run the first research cycle."/>}</details>
         <div className="disclaimer">Research signals are not confirmed buying intent. Verify each company, source, contact and need before outreach. Data © OpenStreetMap contributors. Daily scheduling on free hosting is best-effort: Render may sleep when idle, so a missed run starts when the service wakes again. Uses public OpenStreetMap data. No AI API key or paid billing is required. Public data may be incomplete; verify every prospect.</div>
       </>}
-      {tab==='discover'&&<><section className="introStrip"><div className="introIcon">⌕</div><div><b>Find real businesses that may need your services.</b><p>Searches public OpenStreetMap business listings to find potential prospects. New findings are saved to your CRM; verify evidence before outreach.</p></div></section><section className="panel formPanel"><div className="eyebrow">FREE DISCOVERY SETTINGS</div><h3>Opportunity Hunter</h3><div className="formGrid"><label>Target geography<input value={city} onChange={e=>setCity(e.target.value)} placeholder="Pune, Maharashtra"/></label><label>Service to sell<select value={service} onChange={e=>setService(e.target.value)}>{(bootstrap?.services||[service]).map(s=><option key={s}>{s}</option>)}</select></label><label className="span2">Target industries / ideal customer<input value={industry} onChange={e=>setIndustry(e.target.value)} placeholder="Clinics, real estate firms, manufacturers…"/></label></div><div className="agentRun"><div><b>Find up to 50 verified businesses</b><small>OpenStreetMap data · duplicates filtered · CRM save</small></div><button className="primary" onClick={runDiscovery} disabled={busy||!city||!service}>{busy?'Verifying… 2–5 min':'Find businesses ↗'}</button></div></section>{found.length>0&&<section className="panel"><div className="panelHead"><h3>New opportunities saved</h3><span className="countPill">{found.length} added</span></div>{found.map(l=><LeadRow key={l.id} lead={l} onStatus={s=>act(()=>updateLead(l.id,{status:s}),'Status updated')} onOpen={()=>{setSelectedLead(l.id);setTab('leads');}}/>)}</section>}<div className="disclaimer">Research results are potential-fit signals, not confirmed buying intent. Verify each source and contact detail independently.</div></>}
-      {tab==='leads'&&<><div className="toolbar"><div className="searchBox"><span>⌕</span><input placeholder="Search business, industry or need…" value={query} onChange={e=>setQuery(e.target.value)}/></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All statuses</option>{Object.entries(statusLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></div><section className="panel"><div className="panelHead"><div><div className="eyebrow">YOUR SALES PIPELINE</div><h3>{filteredLeads.length} prospects</h3></div><button className="secondary smallButton" onClick={()=>setTab('discover')}>+ Discover leads</button></div>{filteredLeads.length?filteredLeads.map(l=><LeadRow key={l.id} lead={l} onStatus={s=>act(()=>updateLead(l.id,{status:s}),'Status updated')} onOpen={()=>{setSelectedLead(l.id);setProposalService(bootstrap?.services?.[0]||'AI Automation');setTab('proposals');}} onDelete={()=>{if(window.confirm(`Delete ${l.name}? Its follow-ups are removed too.`))act(()=>deleteLead(l.id),'Lead deleted');}}/>):<Empty title="No leads yet" text="Run Opportunity Hunter or add your first prospect manually."/>}</section><section className="panel formPanel"><div className="eyebrow">MANUAL CRM ENTRY</div><h3>Add a business prospect</h3><div className="formGrid"><label>Business name *<input value={newLead.name} onChange={e=>setNewLead({...newLead,name:e.target.value})}/></label><label>Website<input value={newLead.website} onChange={e=>setNewLead({...newLead,website:e.target.value})}/></label><label>Industry<input value={newLead.industry} onChange={e=>setNewLead({...newLead,industry:e.target.value})}/></label><label>Location<input value={newLead.location} onChange={e=>setNewLead({...newLead,location:e.target.value})}/></label><label>Email<input value={newLead.email} onChange={e=>setNewLead({...newLead,email:e.target.value})}/></label><label>Source URL<input value={newLead.sourceUrl} onChange={e=>setNewLead({...newLead,sourceUrl:e.target.value})}/></label><label className="span2">Potential need / notes<textarea value={newLead.need} onChange={e=>setNewLead({...newLead,need:e.target.value})}/></label></div><button className="primary" disabled={busy||!newLead.name.trim()} onClick={()=>act(async()=>{await createLead(newLead);setNewLead({name:'',website:'',industry:'',location:'Pune',email:'',need:'',sourceUrl:''});},'Prospect added to CRM')}>Save prospect ↗</button></section></>}
-      {tab==='proposals'&&<><section className="panel formPanel"><div className="eyebrow">PROPOSAL STUDIO · FREE TEMPLATE</div><h3>Build a tailored proposal</h3><p className="muted">Choose a saved prospect and service. A local template creates an editable draft with unknowns clearly left for your review. No API is used.</p><div className="formGrid"><label>Prospect<select value={selectedLead} onChange={e=>setSelectedLead(e.target.value)}><option value="">Select a lead</option>{leads.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label><label>Service<select value={proposalService} onChange={e=>setProposalService(e.target.value)}>{(bootstrap?.services||[]).map(s=><option key={s}>{s}</option>)}</select></label><label className="span2">Introductory offer<input value={offer} onChange={e=>setOffer(e.target.value)}/></label></div><button className="primary" disabled={busy||!selectedLead||!proposalService} onClick={makeProposal}>{busy?'Drafting proposal…':'Create proposal draft ↗'}</button></section>{proposalText&&<section className="panel"><div className="panelHead"><h3>Latest proposal draft</h3><button className="textButton" onClick={()=>navigator.clipboard.writeText(proposalText)}>Copy text ↗</button></div><textarea className="proposalEditor" value={proposalText} onChange={e=>setProposalText(e.target.value)}/><div className="inlineActions"><button className="secondary" onClick={()=>act(()=>updateProposal(proposalId,{content:proposalText}),'Proposal draft saved',false)}>Save edits</button><button className="primary" onClick={()=>act(()=>updateProposal(proposalId,{content:proposalText,status:'approved'}),'Marked approved. Send it yourself after final checks.',false)}>Approve draft</button></div></section>}<section className="panel"><div className="panelHead"><div><div className="eyebrow">PROPOSAL LIBRARY</div><h3>Saved proposals</h3></div><span className="countPill">{proposals.length}</span></div>{proposals.length?proposals.map(p=><div className="proposalRow" key={p.id}><div className="proposalGlyph">▤</div><div className="grow"><b>{p.leadName}</b><small>{p.service} · {date(p.createdAt)}</small></div><span className={`status ${p.status}`}>{p.status}</span><button className="textButton" onClick={()=>{setProposalId(p.id);setProposalText(p.content);}}>Open</button></div>):<Empty title="No proposals created" text="Generate your first personalized proposal above."/>}</section></>}
-      {tab==='followups'&&<><section className="panel formPanel"><div className="eyebrow">NEVER DROP A CONVERSATION</div><h3>Schedule a follow-up</h3><div className="formGrid"><label>Prospect<select value={followLead} onChange={e=>setFollowLead(e.target.value)}><option value="">Select a lead</option>{leads.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label><label>Due date & time<input type="datetime-local" value={followDate} onChange={e=>setFollowDate(e.target.value)}/></label><label className="span2">Next action<input value={followNote} onChange={e=>setFollowNote(e.target.value)}/></label></div><button className="primary" disabled={busy||!followLead||!followDate} onClick={()=>act(()=>createFollowup(followLead,new Date(followDate).toISOString(),followNote),'Follow-up scheduled')}>Schedule reminder ↗</button></section><section className="panel"><div className="panelHead"><h3>Follow-up queue</h3><span className="countPill">{followups.filter(f=>!f.done).length} open</span></div>{followups.length?followups.map(f=><div className={`followRow ${f.done?'completed':''}`} key={f.id}><button className="checkCircle" onClick={()=>act(()=>updateFollowup(f.id,!f.done),f.done?'Reopened follow-up':'Follow-up completed')}>{f.done?'✓':''}</button><div className="grow"><b>{f.leadName}</b><small>{f.note}</small></div><time>{new Date(f.dueAt).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}</time><span className={`status ${f.done?'won':new Date(f.dueAt)<new Date()?'lost':'new'}`}>{f.done?'Done':new Date(f.dueAt)<new Date()?'Overdue':'Upcoming'}</span></div>):<Empty title="No follow-ups scheduled" text="Add a reminder so promising prospects don't go cold."/>}</section></>}
+      <div hidden={tab!=='discover'}><DiscoverChat services={bootstrap?.services||[]} service={service} setService={setService} onDone={refresh} onView={()=>setTab('leads')}/></div>
+      {tab==='leads'&&<><div className="toolbar"><div className="searchBox"><span>⌕</span><input placeholder="Search business, industry or need…" value={query} onChange={e=>{setQuery(e.target.value);setLimit(15)}}/></div><select value={filter} onChange={e=>{setFilter(e.target.value);setLimit(15)}}><option value="all">All statuses</option>{Object.entries(statusLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></div><details className="panel addLead"><summary>+ Add business</summary><div className="formGrid"><label>Business name *<input value={newLead.name} onChange={e=>setNewLead({...newLead,name:e.target.value})}/></label><label>Website<input value={newLead.website} onChange={e=>setNewLead({...newLead,website:e.target.value})}/></label><label>Industry<input value={newLead.industry} onChange={e=>setNewLead({...newLead,industry:e.target.value})}/></label><label>Location<input value={newLead.location} onChange={e=>setNewLead({...newLead,location:e.target.value})}/></label><label>Email<input value={newLead.email} onChange={e=>setNewLead({...newLead,email:e.target.value})}/></label><label>Source URL<input value={newLead.sourceUrl} onChange={e=>setNewLead({...newLead,sourceUrl:e.target.value})}/></label><label className="span2">Potential need / notes<textarea value={newLead.need} onChange={e=>setNewLead({...newLead,need:e.target.value})}/></label></div><button className="primary" disabled={busy||!newLead.name.trim()} onClick={()=>act(async()=>{await createLead(newLead);setNewLead({name:'',website:'',industry:'',location:'Pune',email:'',need:'',sourceUrl:''});},'Prospect added to CRM')}>Save prospect</button></details><section className="panel"><div className="panelHead"><div><div className="eyebrow">YOUR SALES PIPELINE</div><h3>{filteredLeads.length} prospects</h3></div><button className="secondary smallButton" onClick={()=>setTab('discover')}>+ Discover leads</button></div>{filteredLeads.length?filteredLeads.slice(0,limit).map(l=><LeadRow key={l.id} lead={l} onStatus={s=>act(()=>updateLead(l.id,{status:s}),'Status updated')} onOpen={()=>{setSelectedLead(l.id);setProposalService(bootstrap?.services?.[0]||'AI Automation');setTab('proposals');}} onDelete={()=>{if(window.confirm(`Delete ${l.name}? Its follow-ups are removed too.`))act(()=>deleteLead(l.id),'Lead deleted');}}/>):<Empty title="No leads yet" text="Run Opportunity Hunter or add your first prospect manually."/>}{filteredLeads.length>limit&&<button className="secondary showMore" onClick={()=>setLimit(n=>n+15)}>Show more ({filteredLeads.length-limit} left)</button>}</section></>}
+      {tab==='proposals'&&<div className="follow">
+        <section className="panel prop"><div className="followForm">
+          <select aria-label="Lead" value={selectedLead} onChange={e=>setSelectedLead(e.target.value)}><option value="">Who is this proposal for?</option>{leads.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select>
+          <details className="propMore"><summary>Change service or offer</summary><div className="followForm">
+            <select aria-label="Service" value={proposalService} onChange={e=>setProposalService(e.target.value)}>{(bootstrap?.services||[]).map(x=><option key={x}>{x}</option>)}</select>
+            <input aria-label="Offer" value={offer} onChange={e=>setOffer(e.target.value)}/>
+          </div></details>
+          <button className="primary" disabled={busy||!selectedLead||!proposalService} onClick={makeProposal}>{busy?'Writing…':'Create proposal'}</button>
+        </div></section>
+        {proposalText&&<section className="panel prop">
+          <textarea className="propText" aria-label="Proposal draft" value={proposalText} onChange={e=>setProposalText(e.target.value)}/>
+          <div className="rowActions">
+            {(()=>{const lead=leads.find(l=>l.id===proposals.find(x=>x.id===proposalId)?.leadId);const n=(lead?.phone||'').replace(/\D/g,'');return n?<a className="go" target="_blank" rel="noreferrer" href={`https://wa.me/${n.length===10?`91${n}`:n}?text=${encodeURIComponent(proposalText)}`}>Send on WhatsApp</a>:null;})()}
+            <button onClick={()=>act(()=>navigator.clipboard.writeText(proposalText),'Copied',false)}>Copy</button>
+            <button disabled={busy} onClick={()=>act(()=>updateProposal(proposalId,{content:proposalText}),'Proposal draft saved')}>Save</button>
+            <button disabled={busy} onClick={()=>act(()=>updateProposal(proposalId,{content:proposalText,status:'approved'}),'Marked approved')}>Approve</button>
+          </div>
+        </section>}
+        {proposals.length?<section className="panel followList">{proposals.map(x=><button className="propRow" key={x.id} onClick={()=>{setProposalId(x.id);setProposalText(x.content);window.scrollTo({top:0,behavior:'smooth'});}}><span><b>{x.leadName}</b><small>{x.service}, {date(x.createdAt)}</small></span><em>{x.status}</em></button>)}</section>:<Empty title="No proposals yet" text="Choose a lead to write your first one."/>}
+      </div>}
+      {tab==='followups'&&<div className="follow">
+        <details className="panel pilotMore" open={!followups.some(f=>!f.done)}><summary>+ New reminder</summary><div className="followForm">
+          <select aria-label="Lead" value={followLead} onChange={e=>setFollowLead(e.target.value)}><option value="">Choose a lead</option>{leads.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select>
+          <div className="chips" role="group" aria-label="When">{([['Tomorrow',1],['In 3 days',3],['Next week',7]] as const).map(([label,days])=>{const d=new Date();d.setDate(d.getDate()+days);d.setHours(11,0,0,0);const v=new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);return <button key={label} aria-pressed={followDate===v} onClick={()=>setFollowDate(v)}>{label}</button>;})}</div>
+          <input type="datetime-local" aria-label="Date and time" value={followDate} onChange={e=>setFollowDate(e.target.value)}/>
+          <input aria-label="What to do" value={followNote} onChange={e=>setFollowNote(e.target.value)}/>
+          <button className="primary" disabled={busy||!followLead||!followDate} onClick={()=>act(async()=>{await createFollowup(followLead,new Date(followDate).toISOString(),followNote);setFollowLead('');setFollowDate('');},'Follow-up scheduled')}>Set reminder</button>
+        </div></details>
+        {followups.length?<section className="panel followList">{[...followups].sort((x,y)=>Number(x.done)-Number(y.done)||+new Date(x.dueAt)-+new Date(y.dueAt)).map(f=>{const late=!f.done&&new Date(f.dueAt)<new Date();return <div className={`task ${f.done?'done':''}`} key={f.id}><button aria-label={f.done?`Reopen ${f.leadName}`:`Mark ${f.leadName} done`} disabled={busy} onClick={()=>act(()=>updateFollowup(f.id,!f.done),f.done?'Reopened follow-up':'Follow-up completed')}>{f.done?'✓':''}</button><div><b>{f.leadName}</b><small>{f.note}</small><time className={late?'late':''}>{late?'Overdue, ':''}{new Date(f.dueAt).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})}</time></div></div>;})}</section>:<Empty title="No reminders yet" text="Add one so a good lead doesn't go cold."/>}
+      </div>}
       <footer className="footer">SHRIKANTAI INNOVATION · PUNE <span>Built for focused, human-led growth.</span></footer>
     </main>
     <nav className="mobileNav" aria-label="Main navigation">
-      {(['overview','leads','discover','insights','more'] as Tab[]).map(id=>{const n=nav.find(item=>item.id===id)!;return <button key={n.id} className={`mobileNavItem ${tab===n.id?'active':''} ${id==='discover'?'discoverNav':''}`} aria-current={tab===n.id?'page':undefined} onClick={()=>setTab(n.id)}><span className="mobileNavIcon"><NavIcon name={n.icon}/></span><small>{n.label}</small></button>;})}
+      {(['overview','leads','discover','insights','more'] as Tab[]).map(id=>{const n=nav.find(item=>item.id===id)!;return <button key={n.id} className={`mobileNavItem ${tab===n.id?'active':''} ${id==='discover'?'discoverNav':''}`} aria-current={tab===n.id?'page':undefined} onClick={()=>setTab(n.id)}><span className="mobileNavIcon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={dockIcons[n.id]}/></svg></span><small>{n.label}</small></button>;})}
     </nav>
   </div>;
 }
 
-function Metric({label,value,hint,icon}:{label:string;value:string|number;hint:string;icon:string}){return <div className="metric"><div className="metricTop"><span>{label}</span><i>{icon}</i></div><strong>{value}</strong><small>{hint}</small></div>}
 function Empty({title,text}:{title:string;text:string}){return <div className="empty"><div>◎</div><b>{title}</b><p>{text}</p></div>}
 
 function LeadRow({lead,onStatus,onOpen,onDelete}:{lead:Lead;onStatus:(s:LeadStatus)=>void;onOpen:()=>void;onDelete?:()=>void}) {
@@ -175,48 +210,32 @@ ShrikantAI Innovation`;
   const whatsappUrl = `https://wa.me/${waNumber}?text=${encodeURIComponent(whatsappBody)}`;
 
   return (
-    <div className="leadRow">
-      <div className="leadAvatar">{lead.name.slice(0,1).toUpperCase()}</div>
-
-      <div className="leadMain">
-        <div className="leadTitle">
-          <b>{lead.name}</b>
-          <span className="fit">{lead.fitScore}% fit</span>
-          {lead.verifiedAt && <span className="fit">✓ Website verified</span>}
-        </div>
-
-        <small>{[lead.industry,lead.location].filter(Boolean).join(' · ') || 'Business prospect'}</small>
+    <details className="leadItem" name="lead">
+      <summary>
+        <span className="leadAvatar">{lead.name.slice(0,1).toUpperCase()}</span>
+        <span className="leadName"><b>{lead.name}</b><small>{[statusLabels[lead.status], lead.location].filter(Boolean).join(', ')}</small></span>
+        <span className="leadScore">{lead.fitScore}%</span>
+      </summary>
+      <div className="leadBody">
         <p>{lead.need || lead.evidence || 'No need or evidence added yet.'}</p>
-
+        <div className="rowActions">
+          {waNumber && <a className="go" href={whatsappUrl} target="_blank" rel="noreferrer">WhatsApp</a>}
+          {phone && <a href={`tel:${lead.phone}`}>Call</a>}
+          {lead.email && <a href={emailUrl}>Email</a>}
+          <button onClick={onOpen}>Proposal</button>
+        </div>
         <div className="leadLinks">
-          {lead.website && <a href={lead.website.startsWith('http') ? lead.website : `https://${lead.website}`} target="_blank" rel="noreferrer">Website ↗</a>}
-          {lead.sourceUrl && <a href={lead.sourceUrl} target="_blank" rel="noreferrer">Evidence ↗</a>}
-          {lead.email && <a href={`mailto:${lead.email}`}>{lead.email}</a>}
-          {lead.phone && <span>{lead.phone}</span>}
+          {lead.website && <a href={lead.website.startsWith('http') ? lead.website : `https://${lead.website}`} target="_blank" rel="noreferrer">Website</a>}
+          {lead.sourceUrl && <a href={lead.sourceUrl} target="_blank" rel="noreferrer">Evidence</a>}
+          {lead.verifiedAt && <span>Website verified</span>}
         </div>
-
-        <div className="leadContactActions">
-          <a className={`contactButton emailContact ${!lead.email ? 'disabled' : ''}`}
-             href={lead.email ? emailUrl : undefined}>
-            <span>✉</span> Email
-          </a>
-
-          <a className={`contactButton whatsappContact ${!waNumber ? 'disabled' : ''}`}
-             href={waNumber ? whatsappUrl : undefined}
-             target="_blank"
-             rel="noreferrer">
-            <span>◉</span> WhatsApp
-          </a>
+        <div className="leadFoot">
+          <select aria-label={`Status of ${lead.name}`} value={lead.status} onChange={e=>onStatus(e.target.value as LeadStatus)}>
+            {Object.entries(statusLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+          </select>
+          {onDelete && <button className="dangerText" onClick={onDelete}>Delete</button>}
         </div>
       </div>
-
-      <div className="leadActions">
-        <select value={lead.status} onChange={e=>onStatus(e.target.value as LeadStatus)}>
-          {Object.entries(statusLabels).map(([k,v])=><option key={k} value={k}>{v}</option>)}
-        </select>
-        <button className="textButton" onClick={onOpen}>Proposal ↗</button>
-        {onDelete && <button className="dangerText" onClick={onDelete}>Delete</button>}
-      </div>
-    </div>
+    </details>
   );
 }
