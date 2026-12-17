@@ -264,7 +264,7 @@ export function registerSocial(app, { getDb, save, log, id }) {
       // The host proxy cuts requests at ~100 s. The render keeps going in the background, so answer "retry" instead of hanging.
       const waitMs = Number(process.env.REEL_MEDIA_WAIT_MS) || 80000;
       const file = await Promise.race([render, new Promise(resolve => setTimeout(() => resolve(null), waitMs))]);
-      if (!file) { res.set('Retry-After', '20'); return res.status(503).type('text/plain').send('Reel is still rendering. Please retry in a minute.'); }
+      if (!file) { res.set('Retry-After', '20'); return res.status(503).type('text/plain').send('Reel is still rendering. On a free instance this can take 5-8 minutes; please retry in a few minutes.'); }
       if (Date.now() - started > 5000) log('media_render_done', { postId: post.id, seconds: Math.round((Date.now() - started) / 1000) });
       res.sendFile(file, err => { if (err && !res.headersSent) res.status(err.status || 500).end(); });
     } catch (error) {

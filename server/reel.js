@@ -254,6 +254,9 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
   const job = renderQueue.then(async () => {
     if (fs.existsSync(out)) return out;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shrikantai-reel-'));
+    const t0 = Date.now();
+    const stage = name => console.log(JSON.stringify({ event: 'reel_stage', at: new Date().toISOString(), postId: id, stage: name, elapsedSeconds: Math.round((Date.now() - t0) / 1000) }));
+    stage('render started');
     try {
       // 1. voice: one clean take per scene, dead air trimmed
       const voices = [];
@@ -262,6 +265,7 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
         if (wav.bits !== 16 || wav.channels !== 1 || wav.rate !== RATE) throw new Error(`Unexpected voice format (${wav.rate} Hz, ${wav.channels} ch, ${wav.bits}-bit); expected 24 kHz mono 16-bit.`);
         voices.push(trimSilence(wav.samples, RATE));
       }
+      stage('voice-over done');
       // 2. timeline: scenes are exactly as long as their spoken line
       const timeline = planTimeline(voices.map(v => v.length / RATE));
       // snap scene boundaries to whole frames so per-scene encodes below join without drift
@@ -289,6 +293,7 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
           clips.push(await renderBackground(roles[i], i, seconds, null, dir));
         }
         if (stock) fs.rmSync(stock, { force: true });
+        stage(`background ${i + 1}/${slides.length}`);
       }
       // 5a. join the backgrounds with transitions (no captions yet, so this pass stays light on memory)
       const light = ['-hide_banner', '-loglevel', 'error', '-filter_threads', '1', '-filter_complex_threads', '1'];
@@ -304,6 +309,7 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
         await runFfmpeg([...light, ...clips.flatMap(c => ['-threads', '1', '-i', c]), '-filter_complex', chain, '-map', '[v]', '-t', total.toFixed(2),
           '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-threads', '1', '-pix_fmt', 'yuv420p', joined]);
       }
+      stage('transitions joined');
       for (const c of clips) fs.rmSync(c, { force: true });
       // 5b. burn captions + visuals one scene at a time. libass keeps a large bitmap cache for the whole
       // process; a separate short process per scene keeps peak memory well under a 512 MB instance.
@@ -322,6 +328,7 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
             '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-threads', '1', '-pix_fmt', 'yuv420p', seg]);
           segments.push(seg);
         }
+        stage(`captions ${i + 1}/${timeline.length}`);
       }
       fs.rmSync(joined, { force: true });
       const list = path.join(dir, 'segments.txt');
@@ -339,6 +346,7 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
         '-t', total.toFixed(2), '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp
       ]);
       fs.copyFileSync(tmp, out);
+      stage('reel ready');
       return out;
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
