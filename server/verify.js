@@ -4,7 +4,6 @@ import https from 'https';
 import net from 'net';
 import dns from 'dns';
 import { askJson } from './llm.js';
-import { parsePhone, phonesFromText, whatsappLinks } from './phone.js';
 
 const blocked = new net.BlockList();
 for (const [ip, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]]) blocked.addSubnet(ip, bits);
@@ -37,7 +36,7 @@ export function fetchPage(url, hops = 3) {
 }
 
 const flat = s => String(s).toLowerCase().replace(/\s+/g, ' ').trim();
-export function inspect(name, osmPhone, html, country = 'IN') {
+export function inspect(name, osmPhone, html) {
   const text = html.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&amp;/g, ' ').replace(/\s+/g, ' ').trim();
   const words = flat(name).split(/[^\p{L}\p{M}\p{N}]+/u).filter(w => w.length > 2 && !['the', 'and', 'clinic', 'hospital', 'pvt', 'ltd'].includes(w));
   const nameMatch = words.length > 0 && words.filter(w => flat(text).includes(w)).length >= Math.ceil(words.length / 2);
@@ -47,35 +46,27 @@ export function inspect(name, osmPhone, html, country = 'IN') {
   const tel = [...html.matchAll(/href=["']tel:([^"']+)/gi)].map(m => m[1].replace(/%20/g, ' ')).find(p => digits(p).length >= 8) || '';
   const osm = digits(osmPhone || '').slice(-10);
   const osmOnSite = osm.length >= 8 && (text.match(/\+?\d[\d\s().-]{6,}\d/g) || []).some(p => digits(p).endsWith(osm));
-  // Every valid phone on the page (tel: links first), and the numbers the site itself links to WhatsApp.
-  const phones = new Map();
-  for (const raw of [...[...html.matchAll(/href=["']tel:([^"']+)/gi)].map(m => m[1].replace(/%20|%2B/gi, m => (m === '%2B' ? '+' : ' '))), ...phonesFromText(text, country).map(p => p.display)]) {
-    const p = parsePhone(raw, country);
-    if (p && !phones.has(p.digits)) phones.set(p.digits, p);
-  }
-  return { text, nameMatch, email, phone: tel || (osmOnSite ? osmPhone : ''), phones: [...phones.values()].slice(0, 12), whatsapp: whatsappLinks(html) };
+  return { text, nameMatch, email, phone: tel || (osmOnSite ? osmPhone : '') };
 }
 
-export async function verifyBusiness(item, { country = 'IN', wantWhatsapp = false } = {}) {
+export async function verifyBusiness(item) {
   try {
     const page = await fetchPage(item.website);
-    let info = inspect(item.name, item.phone, page.html, country);
-    const hasWhatsapp = i => i.whatsapp.length > 0 || i.phones.some(p => p.type === 'mobile');
-    if ((!info.email && !info.phone) || (wantWhatsapp && !hasWhatsapp(info))) {
+    let info = inspect(item.name, item.phone, page.html);
+    if (!info.email && !info.phone) {
       const contact = page.html.match(/href=["']([^"'#]*contact[^"']*)["']/i)?.[1];
       if (contact) {
         const next = await fetchPage(new URL(contact, page.url).href);
-        const more = inspect(item.name, item.phone, next.html, country);
-        const phones = new Map([...info.phones, ...more.phones].map(p => [p.digits, p]));
-        info = { ...info, email: info.email || more.email, phone: info.phone || more.phone, phones: [...phones.values()].slice(0, 12), whatsapp: [...new Set([...info.whatsapp, ...more.whatsapp])], text: `${info.text} ${more.text}` };
+        const more = inspect(item.name, item.phone, next.html);
+        info = { ...info, email: more.email, phone: more.phone, text: `${info.text} ${more.text}` };
       }
     }
     if (info.email) {
       const mx = await dns.promises.resolveMx(info.email.split('@')[1]).catch(() => []);
       if (!mx.length) info.email = '';
     }
-    if (!info.nameMatch || (!info.email && !info.phone && !info.phones.length && !info.whatsapp.length)) return null;
-    return { website: page.url, email: info.email, phone: info.phone || info.phones[0]?.display || '', phones: info.phones, whatsapp: info.whatsapp, text: info.text };
+    if (!info.nameMatch || (!info.email && !info.phone)) return null;
+    return { website: page.url, email: info.email, phone: info.phone, text: info.text };
   } catch { return null; }
 }
 

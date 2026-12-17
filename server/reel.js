@@ -1,16 +1,21 @@
-// Trend research (Google News RSS) and text-reel rendering (ffmpeg). On-screen text is Latin script only.
+// Revenue-first vertical Reel renderer. Node/FFmpeg renderer is preserved.
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createRequire } from 'module';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import ffmpeg from 'ffmpeg-static';
 
 const run = promisify(execFile);
-const font = createRequire(import.meta.url).resolve('dejavu-fonts-ttf/ttf/DejaVuSans-Bold.ttf');
-const QUERIES = ['WhatsApp Business AI India', 'AI automation small business India', 'dental clinic technology India'];
-const COLORS = ['0x0a1a4f', '0x1248d6', '0x0a1a4f', '0x1248d6', '0xc2410c'];
+const require = createRequire(import.meta.url);
+let ffmpeg;
+try { ffmpeg = require('ffmpeg-static') || process.env.FFMPEG_BINARY || 'ffmpeg'; }
+catch { ffmpeg = process.env.FFMPEG_BINARY || 'ffmpeg'; }
+const fontDir = path.join(path.dirname(new URL(import.meta.url).pathname), 'fonts');
+const font = path.join(fontDir, 'NotoSansDevanagari-Regular.ttf');
+const QUERIES = ['AI automation for small business India', 'WhatsApp Business automation India', 'AI voice agents for business India', 'business lead generation automation India'];
+const COLORS = ['0x07152f', '0x102d52', '0x123b52', '0x17264c', '0x0c3040', '0x182c4a', '0x10243c'];
+const jobs = new Map();
 
 export async function trendingHeadlines() {
   const lists = await Promise.all(QUERIES.map(async q => {
@@ -23,70 +28,96 @@ export async function trendingHeadlines() {
   return lists.flat();
 }
 
-const clean = s => String(s).replace(/[^\x20-\x7E]|[{}\\]/g, '').trim();
+const clean = s => String(s ?? '').replace(/[{}\\]/g, '').replace(/\r?\n/g, ' ').trim();
 const clock = sec => `0:${String(Math.floor(sec / 60)).padStart(2, '0')}:${(sec % 60).toFixed(2).padStart(5, '0')}`;
+const wavDuration = buffer => {
+  if (buffer.subarray(0, 4).toString() !== 'RIFF' || buffer.subarray(8, 12).toString() !== 'WAVE') return 0;
+  const sampleRate = buffer.readUInt32LE(24);
+  const channels = buffer.readUInt16LE(22);
+  const bits = buffer.readUInt16LE(34);
+  const dataAt = buffer.indexOf('data');
+  if (!sampleRate || !channels || !bits || dataAt < 0 || dataAt + 8 > buffer.length) return 0;
+  const bytes = Math.min(buffer.readUInt32LE(dataAt + 4), buffer.length - dataAt - 8);
+  return bytes / (sampleRate * channels * (bits / 8));
+};
 
-// Marathi voiceover from Gemini TTS. Returns null when no key is set (silent reel).
-export async function speak(script, style = 'Say in natural, warm, conversational Pune Marathi, like a local person talking to a shop owner, not like an announcer:') {
-  // Gemini voice is opt-in only (VOICE_PROVIDER=gemini): its free quota runs out and it is an AI service.
-  if (process.env.VOICE_PROVIDER !== 'gemini' || !process.env.GEMINI_API_KEY) return null;
-  const model = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, signal: AbortSignal.timeout(90000),
-    body: JSON.stringify({ contents: [{ parts: [{ text: `${style}\n${script}` }] }],
-      generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: process.env.GEMINI_TTS_VOICE || 'Sulafat' } } } } })
+async function speak(script, settings = {}) {
+  const text = String(script || '').trim().slice(0, 2500);
+  if (!text) throw new Error('Add a voice-over script before rendering this Reel.');
+  if (!process.env.SARVAM_API_KEY) {
+    throw new Error('Sarvam voice is not configured. Add SARVAM_API_KEY in the Node Render service environment, then redeploy.');
+  }
+  const language = ['mr-IN', 'hi-IN', 'en-IN'].includes(settings.languageCode) ? settings.languageCode : 'mr-IN';
+  const speaker = String(settings.speaker || process.env.SARVAM_SPEAKER || 'shubh_enhi_ads').slice(0, 80);
+  const pace = Math.min(1.35, Math.max(0.85, Number(settings.pace) || 1.08));
+  const payload = {
+    text,
+    language_code: language,
+    model: process.env.SARVAM_TTS_MODEL || 'bulbul:v4-flash',
+    speaker,
+    pace,
+    pitch: Number.isFinite(Number(settings.pitch)) ? Math.min(0.5, Math.max(-0.5, Number(settings.pitch))) : 0,
+    loudness: 1.2,
+    temperature: Math.min(1, Math.max(0.01, Number(settings.temperature) || 0.78)),
+    speech_sample_rate: 24000,
+    output_audio_codec: 'wav',
+    enable_preprocessing: true
+  };
+  const res = await fetch('https://api.sarvam.ai/text-to-speech', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'api-subscription-key': process.env.SARVAM_API_KEY },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(90000)
   });
   const data = await res.json().catch(() => ({}));
-  const audio = data.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData.data;
-  if (!res.ok || !audio) throw new Error(data.error?.message || `Voiceover failed (HTTP ${res.status}).`);
-  return Buffer.from(audio, 'base64');
+  const encoded = data.audios?.[0];
+  if (!res.ok || !encoded) throw new Error(data.error?.message || data.message || `Sarvam TTS failed (HTTP ${res.status}). Check SARVAM_API_KEY, speaker and language.`);
+  return Buffer.from(encoded, 'base64');
 }
-const subtitles = (slides, times) => `[Script Info]
-ScriptType: v4.00+
-PlayResX: 720
-PlayResY: 1280
-WrapStyle: 0
 
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, Bold, Alignment, MarginL, MarginR, MarginV, Outline, Shadow
-Style: Main,DejaVu Sans,68,&H00FFFFFF,-1,5,60,60,0,0,0
-Style: Brand,DejaVu Sans,30,&H40FFFFFF,-1,2,60,60,180,0,0
+const subtitles = (slides, times, cta = 'DM GROWTH') => {
+  const end = clock(times.at(-1));
+  return `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Main,Noto Sans Devanagari,76,&H00FFFFFF,&H0000FFFF,&H00203040,&H99030D1B,-1,0,0,0,100,100,0,0,1,4,2,5,90,90,0,1\nStyle: Brand,Noto Sans Devanagari,34,&H00B7F2DF,&H0000FFFF,&H00102030,&H80030D1B,-1,0,0,0,100,100,1,0,1,2,1,8,70,70,86,1\nStyle: Footer,DejaVu Sans,28,&H00B7F2DF,&H0000FFFF,&H00102030,&H80030D1B,-1,0,0,0,100,100,1,0,1,2,1,2,70,70,92,1\nStyle: CTA,DejaVu Sans,48,&H000B1825,&H0000FFFF,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,1,2,1,2,70,70,110,1\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,${clock(0)},${end},Brand,,0,0,0,,SHRIKANTAI INNOVATIONS  •  AI GROWTH SOLUTIONS\nDialogue: 0,${clock(0)},${end},Footer,,0,0,0,,AI AUTOMATION  •  LEAD FLOW  •  BUSINESS GROWTH\n${slides.map((t, i) => `Dialogue: 1,${clock(times[i])},${clock(times[i + 1])},Main,,0,0,0,,${clean(t)}`).join('\n')}\nDialogue: 2,${clock(Math.max(0, times.at(-1) - 3.2))},${end},CTA,,0,0,0,,${clean(cta)}\n`;
+};
 
-[Events]
-Format: Layer, Start, End, Style, Text
-Dialogue: 0,${clock(0)},${clock(times.at(-1))},Brand,ShrikantAI Innovation
-${slides.map((t, i) => `Dialogue: 0,${clock(times[i])},${clock(times[i + 1])},Main,{\\fad(70,0)\\fscx70\\fscy70\\t(0,220,\\fscx100\\fscy100)}${clean(t)}`).join('\n')}
-`;
+function durationFor(buffer, lines) {
+  const wav = wavDuration(buffer);
+  if (wav > 0) return wav;
+  // Sarvam REST returns WAV; this fallback is conservative for unexpected PCM payloads.
+  return Math.max(5, lines.length * 2.6);
+}
 
-const jobs = new Map();
-export function renderReel(id, slides, voice) {
-  const lines = voice?.length === slides.length ? voice : slides;
+export function renderReel(id, slides, voice, voiceSettings = {}) {
+  const lines = Array.isArray(voice) && voice.length === slides.length ? voice : slides;
   const out = path.join(os.tmpdir(), `reel-${id}.mp4`);
   if (fs.existsSync(out)) return Promise.resolve(out);
   if (jobs.has(id)) return jobs.get(id);
   const job = (async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slides-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shrikantai-reel-'));
     try {
-      // A spent voice quota must never block the video: fall back to a silent reel.
-      const audio = await speak(lines.join('\n')).catch(e => { console.warn(`Voiceover skipped: ${String(e.message).slice(0, 100)}`); return null; });
-      const wav = audio?.subarray(0, 4).toString() === 'RIFF';
-      // 24 kHz, 16-bit mono. Each slide gets time in proportion to what is spoken on it.
-      const total = audio ? (audio.length - (wav ? 44 : 0)) / 48000 + 0.5 : slides.length * 3;
-      const chars = lines.reduce((sum, l) => sum + l.length, 0);
-      const durations = lines.map(l => audio ? total * l.length / chars : 3);
+      const audio = await speak(lines.join('\n'), voiceSettings);
+      const audioFile = path.join(dir, 'voice.wav');
+      fs.writeFileSync(audioFile, audio);
+      const total = durationFor(audio, lines) + 0.25;
+      const weights = lines.map(l => Math.max(10, String(l).length));
+      const sum = weights.reduce((a, b) => a + b, 0);
+      const durations = weights.map(w => total * w / sum);
       const times = durations.reduce((t, d) => [...t, t.at(-1) + d], [0]);
-      let sound = ['-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo'];
-      if (audio) {
-        const voiceFile = path.join(dir, wav ? 'voice.wav' : 'voice.pcm');
-        fs.writeFileSync(voiceFile, audio);
-        sound = [...(wav ? [] : ['-f', 's16le', '-ar', '24000', '-ac', '1']), '-i', voiceFile];
-      }
-      const file = path.join(dir, 'text.ass');
-      fs.writeFileSync(file, subtitles(slides, times));
-      const inputs = durations.flatMap((d, i) => ['-f', 'lavfi', '-i', `color=c=${COLORS[i % COLORS.length]}:s=720x1280:r=30:d=${d.toFixed(2)}`]);
-      const graph = `${slides.map((_, i) => `[${i}:v]`).join('')}concat=n=${slides.length}:v=1:a=0,ass=${file}:fontsdir=${path.dirname(font)}[v]`;
+      const ass = path.join(dir, 'captions.ass');
+      fs.writeFileSync(ass, subtitles(slides, times, voiceSettings.cta || 'DM GROWTH'), 'utf8');
+      const inputs = durations.flatMap((d, i) => ['-f', 'lavfi', '-i', `color=c=${COLORS[i % COLORS.length]}:s=1080x1920:r=30:d=${d.toFixed(3)}`]);
+      inputs.push('-i', audioFile);
+      const music = process.env.REEL_MUSIC_PATH && fs.existsSync(process.env.REEL_MUSIC_PATH) ? process.env.REEL_MUSIC_PATH : '';
+      if (music) inputs.push('-stream_loop', '-1', '-i', music);
+      const sceneFilters = slides.map((_, i) => `[${i}:v]drawgrid=width=120:height=120:thickness=1:color=0x28506a@0.22,drawbox=x=58:y=118:w=964:h=10:color=0x42d6b4:t=fill,drawbox=x=82:y=590:w=916:h=720:color=0x123650@0.52:t=fill,drawbox=x=82:y=590:w=10:h=720:color=0x42d6b4@0.9:t=fill,drawbox=x=58:y=1650:w=964:h=190:color=0x102f49@0.94:t=fill,drawbox=x=58:y=1650:w=10:h=190:color=0x42d6b4:t=fill,zoompan=z='min(zoom+0.00025,1.025)':d=1:s=1080x1920:fps=30[s${i}]`).join(';');
+      const videoLabels = slides.map((_, i) => `[s${i}]`).join('');
+      const videoGraph = `${sceneFilters};${videoLabels}concat=n=${slides.length}:v=1:a=0,ass=${ass.replace(/:/g, '\\:')}:fontsdir=${fontDir}[v]`;
+      const audioIndex = slides.length;
+      const audioGraph = music
+        ? `;[${audioIndex}:a]volume=1.18[voice];[${audioIndex + 1}:a]volume=0.075,afade=t=in:st=0:d=0.8[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.96[a]`
+        : `;[${audioIndex}:a]volume=1.15,alimiter=limit=0.96[a]`;
       const tmp = path.join(dir, 'out.mp4');
-      await run(ffmpeg, [...inputs, ...sound, '-filter_complex', graph, '-map', '[v]', '-map', `${slides.length}:a`, '-shortest', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', tmp], { timeout: 280000 });
+      await run(ffmpeg, [...inputs, '-filter_complex', `${videoGraph}${audioGraph}`, '-map', '[v]', '-map', '[a]', '-t', total.toFixed(2), '-r', '30', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', tmp], { timeout: 280000, maxBuffer: 8 * 1024 * 1024 });
       fs.copyFileSync(tmp, out);
       return out;
     } finally { fs.rmSync(dir, { recursive: true, force: true }); jobs.delete(id); }

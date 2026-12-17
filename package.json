@@ -7,8 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview",
-    "test": "npm --prefix server test"
+    "preview": "vite preview"
   },
   "dependencies": {
     "@capacitor/android": "^9.1.1",

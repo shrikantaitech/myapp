@@ -11,10 +11,6 @@ node_modules
 dist
 dist-ssr
 *.local
-.env
-.env.*
-!.env.example
-!.env.*.example
 
 # Editor directories and files
 .vscode/*
@@ -33,5 +29,8 @@ server/.env
 server/audit.log
 server/node_modules
 
-# Local Android SDK path
-android/local.properties
+# Python video engine generated files
+video-engine/app/output/
+video-engine/app/work/
+__pycache__/
+*.pyc

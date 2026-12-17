@@ -11,22 +11,17 @@ import path from 'path';
 import { rankLeads } from './ml.js';
 import { registerGrowth } from './growth.js';
 import { registerSocial } from './social.js';
-import { bestWhatsapp, countryOfMarket, isWhatsappReady, parsePhone } from './phone.js';
-import { registerOutreach, decorate, ensureWhatsapp, ensureOutreach, backfill, summary as outreachSummary, LANGS } from './outreach.js';
-import { MARKET_PRESETS, OLD_DEFAULT_MARKETS, presetList } from './markets.js';
 import { verifyBusiness, qualify } from './verify.js';
-import { aiConfigured, askJson } from './llm.js';
+import { aiConfigured } from './llm.js';
 import { serpBusinesses } from './serp.js';
 
 const {
   JWT_SECRET, ADMIN_USER, ADMIN_HASH,
-  ALLOWED_ORIGINS = '', FRONTEND_ORIGIN = '', PORT = 8080,
+  ALLOWED_ORIGINS = '', PORT = 8080,
   DATA_DIR = path.join(process.cwd(), 'data'), COMPANY_NAME = 'ShrikantAI Innovation',
   COMPANY_CITY = 'Pune, Maharashtra, India',
-  COMPANY_SERVICES = 'Website Development, WhatsApp Automation, CRM Software, Laundry App, Illaj Sathi AI App, Digital Marketing',
-  SUPABASE_URL = '', SUPABASE_SERVICE_ROLE_KEY = '',
-  RAZORPAY_KEY_ID = '', RAZORPAY_KEY_SECRET = '', RAZORPAY_WEBHOOK_SECRET = '',
-  RAZORPAY_PLAN_STARTER_MONTHLY = '', RAZORPAY_PLAN_GROWTH_MONTHLY = '', RAZORPAY_PLAN_SCALE_MONTHLY = ''
+  COMPANY_SERVICES = 'AI Agents & Business Automation, Custom Software Development, Web & Mobile App Development, Healthcare Technology Solutions, WhatsApp & CRM Automation, AI Consulting & Integration',
+  SUPABASE_URL = '', SUPABASE_SERVICE_ROLE_KEY = ''
 } = process.env;
 
 if (!JWT_SECRET || !ADMIN_USER || !ADMIN_HASH) {
@@ -36,15 +31,14 @@ if (!JWT_SECRET || !ADMIN_USER || !ADMIN_HASH) {
 
 const allowedOrigins = new Set([
   'http://localhost', 'https://localhost', 'capacitor://localhost',
-  'http://localhost:5173', ...ALLOWED_ORIGINS.split(',').map(x => x.trim()).filter(Boolean), FRONTEND_ORIGIN.trim()
-].filter(Boolean));
+  'http://localhost:5173', ...ALLOWED_ORIGINS.split(',').map(x => x.trim()).filter(Boolean)
+]);
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({ origin: (origin, cb) => (!origin || allowedOrigins.has(origin) ? cb(null, true) : cb(new Error('Origin not allowed'))) }));
-// rawBody is kept so the Instagram webhook signature can be verified.
-app.use(express.json({ limit: '80kb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
+app.use(express.json({ limit: '80kb' }));
 app.use(rateLimit({ windowMs: 60_000, limit: 90, standardHeaders: 'draft-7', legacyHeaders: false }));
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -55,9 +49,8 @@ const defaultAutopilot = () => ({
   runAt: '09:00',
   dailyTargets: 2,
   countPerMarket: 3,
-  markets: [...MARKET_PRESETS.india_all.cities],
-  contactMode: 'whatsapp',
-  industry: 'dental clinics, skin clinics, laundries and dry cleaners, salons, coaching classes, NGOs and local service businesses',
+  markets: ['Pune, Maharashtra, India', 'Mumbai, Maharashtra, India', 'Bengaluru, Karnataka, India', 'London, United Kingdom', 'Dubai, United Arab Emirates', 'Singapore'],
+  industry: 'clinics, hospitals, real estate, professional services, manufacturers and SMEs',
   service: servicesPlaceholder(),
   lastRunDate: '',
   lastRunAt: '',
@@ -65,10 +58,10 @@ const defaultAutopilot = () => ({
   runs: []
 });
 function servicesPlaceholder() { return process.env.COMPANY_SERVICES?.split(',')[0]?.trim() || 'AI Agents & Business Automation'; }
-const emptyDb = () => ({ leads: [], proposals: [], followups: [], activity: [], rejected: [], refreshSessions: [], autopilot: defaultAutopilot() });
+const emptyDb = () => ({ leads: [], proposals: [], followups: [], activity: [], rejected: [], social: [], socialEvents: [], outreach: {}, outreachEvents: [], revenuePayments: [], revenueSubscriptions: [], publicEnquiries: [], autopilot: defaultAutopilot() });
 let db = emptyDb();
 try {
-  if (fs.existsSync(dbFile)) { const loaded = JSON.parse(fs.readFileSync(dbFile, 'utf8')); db = { ...emptyDb(), ...loaded, autopilot: { ...defaultAutopilot(), ...(loaded.autopilot || {}) } }; }
+  if (fs.existsSync(dbFile)) { const loaded = JSON.parse(fs.readFileSync(dbFile, 'utf8')); db = { ...emptyDb(), ...loaded, outreach: loaded.outreach || {}, revenuePayments: loaded.revenuePayments || [], revenueSubscriptions: loaded.revenueSubscriptions || [], publicEnquiries: loaded.publicEnquiries || [], autopilot: { ...defaultAutopilot(), ...(loaded.autopilot || {}) } }; }
 } catch (error) {
   console.error('Could not read local data store. Starting with an empty store.', error.message);
 }
@@ -108,21 +101,6 @@ const save = () => {
 };
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
-const hashRefreshToken = value => crypto.createHash('sha256').update(value).digest('hex');
-const createRefreshSession = user => {
-  db.refreshSessions ||= [];
-  const timestamp = Date.now();
-  db.refreshSessions = db.refreshSessions.filter(x => Date.parse(x.expiresAt) > timestamp);
-  const userSessions = db.refreshSessions.filter(x => x.user === user).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  while (userSessions.length >= 5) {
-    const oldest = userSessions.shift();
-    db.refreshSessions = db.refreshSessions.filter(x => x.tokenHash !== oldest.tokenHash);
-  }
-  const refreshToken = crypto.randomBytes(48).toString('base64url');
-  db.refreshSessions.push({ tokenHash: hashRefreshToken(refreshToken), user, role: 'admin', expiresAt: new Date(timestamp + 30 * 86400000).toISOString(), createdAt: now() });
-  return refreshToken;
-};
-const accessToken = user => jwt.sign({ sub: user, role: 'admin' }, JWT_SECRET, { expiresIn: '15m' });
 const log = (event, details = {}) => {
   db.activity.unshift({ id: id(), event, at: now(), ...details });
   db.activity = db.activity.slice(0, 250);
@@ -139,37 +117,7 @@ app.post('/auth/login', rateLimit({ windowMs: 15 * 60_000, limit: 8, standardHea
   const ok = typeof user === 'string' && typeof password === 'string' && user === ADMIN_USER && await bcrypt.compare(password, ADMIN_HASH);
   if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
   log('login', { user: ADMIN_USER });
-  const refreshToken = createRefreshSession(user);
-  save();
-  res.json({ token: accessToken(user), refreshToken, user });
-});
-
-app.post('/auth/refresh', rateLimit({ windowMs: 15 * 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }), (req, res) => {
-  const raw = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : '';
-  if (!raw || raw.length > 256) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
-  db.refreshSessions ||= [];
-  const digest = hashRefreshToken(raw);
-  const index = db.refreshSessions.findIndex(x => x.tokenHash === digest);
-  const session = index >= 0 ? db.refreshSessions[index] : null;
-  if (!session || Date.parse(session.expiresAt) <= Date.now()) {
-    if (index >= 0) { db.refreshSessions.splice(index, 1); save(); }
-    return res.status(401).json({ error: 'Session expired. Please sign in again.' });
-  }
-  db.refreshSessions.splice(index, 1); // rotate: a refresh token can be used only once
-  const nextRefreshToken = createRefreshSession(session.user);
-  save();
-  res.json({ token: accessToken(session.user), refreshToken: nextRefreshToken, user: session.user });
-});
-
-app.post('/auth/logout', (req, res) => {
-  const raw = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : '';
-  if (raw) {
-    db.refreshSessions ||= [];
-    const digest = hashRefreshToken(raw);
-    db.refreshSessions = db.refreshSessions.filter(x => x.tokenHash !== digest);
-    save();
-  }
-  res.json({ ok: true });
+  res.json({ token: jwt.sign({ sub: user }, JWT_SECRET, { expiresIn: '12h' }), user });
 });
 
 const auth = (req, res, next) => {
@@ -177,71 +125,9 @@ const auth = (req, res, next) => {
     const header = req.headers.authorization || '';
     if (!header.startsWith('Bearer ')) throw new Error('Missing token');
     req.user = jwt.verify(header.slice(7), JWT_SECRET);
-    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Insufficient permissions.' });
     next();
   } catch { res.status(401).json({ error: 'Session expired. Please sign in again.' }); }
 };
-// Public client acquisition and SaaS checkout endpoints. These are intentionally
-// outside /api auth so prospective customers can enquire and subscribe.
-const publicPlans = [
-  { id: 'starter', name: 'Starter', price: 2999, cycle: 'monthly', description: 'A simple digital foundation for a growing business.', features: ['Business CRM workspace', 'Lead capture & pipeline', 'Monthly performance review'] },
-  { id: 'growth', name: 'Growth', price: 5999, cycle: 'monthly', description: 'Consistent lead follow-up and customer operations.', features: ['Everything in Starter', 'WhatsApp-ready follow-up workflows', 'Sales & revenue dashboard'] },
-  { id: 'scale', name: 'Scale', price: 11999, cycle: 'monthly', description: 'A connected operating system for an ambitious team.', features: ['Everything in Growth', 'Advanced workflow setup', 'Priority implementation support'] }
-];
-const razorpayPlanIds = { starter: RAZORPAY_PLAN_STARTER_MONTHLY, growth: RAZORPAY_PLAN_GROWTH_MONTHLY, scale: RAZORPAY_PLAN_SCALE_MONTHLY };
-app.get('/public/plans', (_req, res) => res.json({ plans: publicPlans, checkoutConfigured: Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET && Object.values(razorpayPlanIds).every(Boolean)) }));
-app.post('/public/lead-capture', rateLimit({ windowMs: 10 * 60_000, limit: 6, standardHeaders: 'draft-7', legacyHeaders: false }), (req, res) => {
-  const b = req.body || {};
-  if (safeText(b.website, 180)) return res.status(400).json({ error: 'Invalid enquiry.' }); // honeypot
-  const name = safeText(b.name, 160), email = safeText(b.email, 180).toLowerCase(), phone = safeText(b.phone, 40);
-  if (!name || (!email && !phone) || b.consent !== true || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return res.status(400).json({ error: 'Please provide your name and a valid email or phone number.' });
-  db.leads ||= [];
-  const duplicate = db.leads.find(x => (email && x.email?.toLowerCase() === email) || (phone && x.phone === phone));
-  if (duplicate) return res.status(200).json({ ok: true, message: 'Your enquiry is already with our team. We will follow up shortly.' });
-  const lead = { id: id(), name, website: '', industry: safeText(b.industry, 100), location: safeText(b.location, 160) || 'India', contact: safeText(b.contact, 120), email, phone, need: safeText(b.need, 1000), evidence: '', sourceUrl: 'Public ShrikantAI enquiry page', fitScore: 65, estimatedValue: 0, status: 'new', notes: `Inbound enquiry · ${safeText(b.service, 120) || 'General'} · Consent: ${b.consent === true ? 'yes' : 'not recorded'}`, leadSource: 'public_website', createdAt: now(), updatedAt: now() };
-  ensureWhatsapp(lead); ensureOutreach(lead); db.leads.unshift(lead); log('public_enquiry_received', { leadId: lead.id, service: safeText(b.service, 120) }); save();
-  res.status(201).json({ ok: true, message: 'Thank you. Your enquiry has been sent to ShrikantAI Innovation.' });
-});
-app.post('/public/checkout', rateLimit({ windowMs: 10 * 60_000, limit: 8, standardHeaders: 'draft-7', legacyHeaders: false }), async (req, res) => {
-  const b = req.body || {}, plan = publicPlans.find(x => x.id === safeText(b.plan, 30));
-  const email = safeText(b.email, 180), phone = safeText(b.phone, 40), customer = safeText(b.name, 120);
-  if (!plan || !customer || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Choose a plan and enter your name and valid email.' });
-  if (!RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET || !razorpayPlanIds[plan.id]) return res.status(503).json({ error: 'Online subscription checkout is not configured yet. Please send an enquiry and our team will help you activate the plan.' });
-  try {
-    const authHeader = Buffer.from(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`).toString('base64');
-    const response = await fetch('https://api.razorpay.com/v1/subscriptions', { method: 'POST', headers: { Authorization: `Basic ${authHeader}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ plan_id: razorpayPlanIds[plan.id], total_count: 120, quantity: 1, customer_notify: 1, notes: { customer, email, phone, local_plan: plan.id, company: COMPANY_NAME } }) });
-    const result = await response.json();
-    if (!response.ok) return res.status(502).json({ error: result.error?.description || 'Could not create a subscription. Please try again.' });
-    ensureRevenue();
-    db.subscriptions.unshift({ id: id(), customer, email, phone, plan: plan.name, planKey: plan.id, amount: plan.price, billing: 'monthly', status: 'pending', startedAt: now(), nextBillingAt: '', notes: 'Awaiting customer authorisation in Razorpay', provider: 'razorpay', providerSubscriptionId: result.id, shortUrl: result.short_url || '' });
-    save(); log('subscription_checkout_created', { providerSubscriptionId: result.id, plan: plan.id });
-    res.status(201).json({ ok: true, checkoutUrl: result.short_url, subscriptionId: result.id });
-  } catch (error) { res.status(502).json({ error: 'Payment provider is temporarily unavailable. Please try again.' }); }
-});
-app.post('/public/razorpay-webhook', (req, res) => {
-  if (!RAZORPAY_WEBHOOK_SECRET) return res.status(503).json({ error: 'Webhook secret is not configured.' });
-  const signature = req.headers['x-razorpay-signature'];
-  const expected = crypto.createHmac('sha256', RAZORPAY_WEBHOOK_SECRET).update(req.rawBody || Buffer.from('')).digest('hex');
-  const a = Buffer.from(String(signature || '')), b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'Invalid webhook signature.' });
-  const event = req.body?.event, entity = req.body?.payload?.subscription?.entity, payment = req.body?.payload?.payment?.entity;
-  const providerId = entity?.id || payment?.subscription_id;
-  ensureRevenue();
-  const sub = db.subscriptions.find(x => x.providerSubscriptionId === providerId);
-  if (sub && ['subscription.activated', 'subscription.charged', 'subscription.paused', 'subscription.halted', 'subscription.cancelled'].includes(event)) {
-    if (event === 'subscription.activated' || event === 'subscription.charged') sub.status = 'active';
-    if (event === 'subscription.paused' || event === 'subscription.halted') sub.status = 'paused';
-    if (event === 'subscription.cancelled') sub.status = 'cancelled';
-    if (entity?.current_end) sub.nextBillingAt = new Date(entity.current_end * 1000).toISOString();
-    if (event === 'subscription.charged' && payment) {
-      const paymentId = payment.id;
-      if (!db.payments.some(x => x.reference === paymentId)) db.payments.unshift({ id: id(), customer: sub.customer, amount: Number(payment.amount || 0) / 100, service: `${sub.plan} subscription`, status: 'paid', dueAt: '', reference: paymentId, createdAt: now(), paidAt: now(), provider: 'razorpay' });
-    }
-    save(); log('subscription_webhook_processed', { event, providerSubscriptionId: providerId });
-  }
-  res.json({ ok: true });
-});
-
 app.use('/api', auth);
 
 app.get('/api/bootstrap', (_req, res) => {
@@ -252,192 +138,20 @@ app.get('/api/bootstrap', (_req, res) => {
     followupsDue: db.followups.filter(x => !x.done && x.dueAt <= now()).length,
     won: db.leads.filter(x => x.status === 'won').length,
     pipelineValue: db.leads.filter(x => !['lost', 'won'].includes(x.status)).reduce((s, x) => s + (Number(x.estimatedValue) || 0), 0)
-  }, outreach: outreachSummary(db), marketPresets: presetList(), activity: db.activity.slice(0, 8) });
+  }, activity: db.activity.slice(0, 8) });
 });
-
-// One-time upgrades: Autopilot used to ship with a short list of markets, and older leads have no WhatsApp or outreach data yet.
-if (JSON.stringify(db.autopilot?.markets) === JSON.stringify(OLD_DEFAULT_MARKETS)) db.autopilot.markets = [...MARKET_PRESETS.india_all.cities];
-if (backfill(db)) save();
 
 registerGrowth(app, () => db);
 registerSocial(app, { getDb: () => db, save, log, id });
-registerOutreach(app, { getDb: () => db, save, log, id });
 app.get('/api/insights', (_req, res) => res.json(rankLeads(db)));
-
-// Founder-only sales intelligence. Scores are derived from saved CRM records;
-// optional AI adds coaching language but never invents contact facts or outcomes.
-app.post('/api/sales/intelligence', async (_req, res) => {
-  const current = now();
-  const openLeads = db.leads.filter(x => !['won', 'lost'].includes(x.status));
-  const followupsByLead = new Map();
-  for (const item of db.followups.filter(x => !x.done)) {
-    const list = followupsByLead.get(item.leadId) || [];
-    list.push(item); followupsByLead.set(item.leadId, list);
-  }
-  const scored = openLeads.map(lead => {
-    const statusWeight = ({ negotiation: 30, proposal: 26, qualified: 22, contacted: 16, new: 12 })[lead.status] || 8;
-    const fit = Math.max(0, Math.min(100, Number(lead.fitScore) || 0));
-    const value = Math.max(0, Number(lead.estimatedValue) || 0);
-    const ageDays = Math.max(0, (Date.now() - Date.parse(lead.updatedAt || lead.createdAt || current)) / 86400000);
-    const pending = followupsByLead.get(lead.id) || [];
-    const overdue = pending.filter(x => Date.parse(x.dueAt) <= Date.now()).length;
-    const recency = Math.max(0, 18 - Math.min(18, ageDays * 1.5));
-    const valuePoints = value > 0 ? Math.min(15, Math.log10(value + 1) * 4) : 0;
-    const score = Math.round(Math.min(100, statusWeight + fit * .25 + recency + valuePoints + Math.min(20, overdue * 10)));
-    let action = 'Review the business and identify one specific problem to discuss.';
-    if (overdue) action = `Complete the ${overdue} overdue follow-up${overdue > 1 ? 's' : ''} first.`;
-    else if (lead.status === 'proposal') action = 'Ask whether the proposal was reviewed and clarify the decision timeline.';
-    else if (lead.status === 'negotiation') action = 'Resolve the remaining objection and confirm the next decision step.';
-    else if (lead.status === 'qualified') action = 'Book a short discovery call and confirm needs, budget and decision-maker.';
-    else if (lead.status === 'contacted') action = 'Send a relevant follow-up based on the last conversation.';
-    else if (lead.status === 'new') action = 'Research the business and send a personalized first introduction.';
-    return { id: lead.id, name: lead.name, industry: lead.industry || 'Not specified', status: lead.status, score, fitScore: fit, estimatedValue: value, ageDays: Math.floor(ageDays), overdueFollowups: overdue, action, evidence: safeText(lead.need || lead.evidence || '', 400) };
-  }).sort((a, b) => b.score - a.score).slice(0, 12);
-
-  const base = {
-    mode: 'rules', generatedAt: current,
-    summary: { openLeads: openLeads.length, prioritized: scored.length, overdueFollowups: db.followups.filter(x => !x.done && Date.parse(x.dueAt) <= Date.now()).length },
-    priorities: scored,
-    dailyPlan: scored.slice(0, 3).map(x => ({ leadId: x.id, leadName: x.name, task: x.action })),
-    coaching: 'Priorities are based on saved lead status, fit score, estimated value, record recency and overdue follow-ups. Verify the business context before contacting anyone.'
-  };
-  if (scored.length && aiConfigured()) {
-    const ai = await askJson(
-      'You are a careful B2B sales coach. Use only supplied CRM facts. Never invent facts, contact details, customer intent, revenue, or guarantees. Return JSON with dailyPlan (array of objects with leadId, leadName, task), coaching (string), and opportunities (array of strings). Keep tasks specific, respectful and non-spammy.',
-      JSON.stringify({ leads: scored.slice(0, 8), company: COMPANY_NAME, targetMarket: 'Dental and local service businesses in Pune' })
-    );
-    if (ai?.data) {
-      const allowedIds = new Set(scored.map(x => x.id));
-      const dailyPlan = Array.isArray(ai.data.dailyPlan) ? ai.data.dailyPlan.filter(x => allowedIds.has(x.leadId)).slice(0, 5).map(x => ({ leadId: x.leadId, leadName: scored.find(y => y.id === x.leadId)?.name || '', task: safeText(x.task, 500) })) : base.dailyPlan;
-      return res.json({ ...base, mode: 'ai-assisted', dailyPlan, coaching: safeText(ai.data.coaching || base.coaching, 1000), opportunities: Array.isArray(ai.data.opportunities) ? ai.data.opportunities.slice(0, 5).map(x => safeText(x, 300)) : [], provider: ai.provider });
-    }
-  }
-  res.json(base);
-});
-
-// Generate a human-reviewed, lead-specific sales draft. No outbound message is sent.
-app.post('/api/sales/pitch', rateLimit({ windowMs: 10 * 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }), async (req, res) => {
-  const leadId = safeText(req.body?.leadId, 100);
-  if (!leadId) return res.status(400).json({ error: 'A lead ID is required.' });
-  const lead = db.leads.find(item => item.id === leadId);
-  if (!lead) return res.status(404).json({ error: 'Prospect not found in your CRM.' });
-  if (['won', 'lost'].includes(lead.status)) return res.status(409).json({ error: 'Sales drafts are available only for open prospects.' });
-
-  const context = {
-    businessName: safeText(lead.name, 160), industry: safeText(lead.industry, 100) || 'local business',
-    location: safeText(lead.location, 160), website: safeText(lead.website, 300),
-    statedNeed: safeText(lead.need, 700), verifiedEvidence: safeText(lead.evidence, 700),
-    currentStage: lead.status, contactName: safeText(lead.contact, 100),
-    company: COMPANY_NAME, senderLocation: COMPANY_CITY,
-    services: services
-  };
-  const fallback = {
-    whatsapp: `Hello ${context.contactName || 'there'}, I’m reaching out from ${COMPANY_NAME}. We help ${context.industry} businesses improve their digital enquiries and customer follow-up. I’d be happy to understand how ${context.businessName} currently handles new enquiries and share one or two relevant ideas. Would a brief 10-minute conversation this week be convenient?`,
-    emailSubject: `A practical growth idea for ${context.businessName}`,
-    emailBody: `Hello ${context.contactName || 'there'},\n\nI’m Shrikant from ${COMPANY_NAME}. We work on practical digital solutions for businesses, including websites, WhatsApp automation and CRM workflows.\n\nI’d like to understand how ${context.businessName} currently attracts and follows up with enquiries, then suggest only the improvements that are relevant to your workflow.\n\nWould you be open to a short 10-minute conversation?\n\nRegards,\nShrikant\n${COMPANY_NAME}`,
-    callOpener: `Hello, this is Shrikant from ${COMPANY_NAME}. Is this a convenient time for one quick question about how ${context.businessName} manages new customer enquiries?`,
-    objections: [
-      { objection: 'We already have someone handling this.', response: 'That makes sense. I’m not suggesting replacing what works. If useful, we can briefly review whether there are any gaps in enquiry response or follow-up.' },
-      { objection: 'Please share details first.', response: 'Certainly. Which area is most relevant right now: website enquiries, WhatsApp follow-up, or organising leads? I’ll send only the relevant details.' }
-    ],
-    nextFollowup: 'If there is no reply, wait 3–4 business days, then send one brief, relevant follow-up. Stop if they decline.'
-  };
-  let draft = fallback;
-  let mode = 'template';
-  let provider = '';
-  if (aiConfigured()) {
-    const ai = await askJson(
-      'You are a thoughtful B2B sales copywriter for a small Indian technology company. Create a concise, respectful and specific first-contact draft. Use only the supplied CRM facts. Do not invent clinic problems, technology stack, results, patient volumes, contact names, existing tools or buying intent. If no verified need is supplied, ask a discovery question instead of claiming a problem. No medical claims, guarantees, pressure, false urgency or deceptive personalization. Return JSON: whatsapp (under 650 characters), emailSubject (under 100 characters), emailBody (under 1200 characters), callOpener (under 350 characters), objections (2-3 objects with objection and response), nextFollowup (under 300 characters).',
-      JSON.stringify(context)
-    );
-    if (ai?.data) {
-      const data = ai.data;
-      draft = {
-        whatsapp: safeText(data.whatsapp, 650) || fallback.whatsapp,
-        emailSubject: safeText(data.emailSubject, 100) || fallback.emailSubject,
-        emailBody: safeText(data.emailBody, 1200) || fallback.emailBody,
-        callOpener: safeText(data.callOpener, 350) || fallback.callOpener,
-        objections: Array.isArray(data.objections) ? data.objections.slice(0, 3).map(item => ({ objection: safeText(item?.objection, 180), response: safeText(item?.response, 350) })).filter(item => item.objection && item.response) : fallback.objections,
-        nextFollowup: safeText(data.nextFollowup, 300) || fallback.nextFollowup
-      };
-      mode = 'ai-assisted'; provider = ai.provider || '';
-    }
-  }
-  res.json({ lead: { id: lead.id, name: lead.name }, mode, provider, generatedAt: now(), draft, disclaimer: 'Draft only. Verify every detail, personalize it using your real conversation, and obtain approval before sending. This endpoint never sends messages.' });
-});
-
-// Founder acquisition audit: a structured opportunity brief based only on saved CRM facts.
-// It is not a live website scan, SEO audit, or proof of a prospect's buying intent.
-app.post('/api/acquisition/audit/:id', rateLimit({ windowMs: 10 * 60_000, limit: 25, standardHeaders: 'draft-7', legacyHeaders: false }), async (req, res) => {
-  const lead = db.leads.find(item => item.id === safeText(req.params.id, 100));
-  if (!lead) return res.status(404).json({ error: 'Prospect not found in your CRM.' });
-  const context = {
-    businessName: safeText(lead.name, 160), industry: safeText(lead.industry, 100) || 'Not specified',
-    location: safeText(lead.location, 160), website: safeText(lead.website, 300),
-    emailPublished: Boolean(safeText(lead.email, 180)), phonePublished: Boolean(safeText(lead.phone, 80)),
-    statedNeed: safeText(lead.need, 700), recordedEvidence: safeText(lead.evidence, 700),
-    sourceUrl: safeText(lead.sourceUrl, 400), verifiedAt: safeText(lead.verifiedAt, 60),
-    fitScore: Math.max(0, Math.min(100, Number(lead.fitScore) || 0)),
-    salesStage: safeText(lead.status, 30), company: COMPANY_NAME, services
-  };
-  const fallback = {
-    executiveSummary: `${context.businessName} is a potential ${context.industry} prospect in ${context.location || 'an unconfirmed location'}. The CRM currently contains limited information, so validate the business's priorities before proposing a solution.`,
-    observedFacts: [
-      `Industry recorded: ${context.industry}.`,
-      `Website recorded: ${context.website || 'No website URL recorded in CRM.'}.`,
-      `Public contact details recorded: ${context.phonePublished ? 'phone' : ''}${context.phonePublished && context.emailPublished ? ' and ' : ''}${context.emailPublished ? 'email' : ''}${!context.phonePublished && !context.emailPublished ? 'none' : ''}.`,
-      context.recordedEvidence ? `Existing CRM evidence: ${context.recordedEvidence}` : 'No additional verified evidence recorded.'
-    ],
-    opportunities: [
-      { area: 'Enquiry capture', hypothesis: 'A simple enquiry journey may help make it easier for prospective customers to contact the business.', validation: 'Ask which channels currently bring enquiries and where enquiries are recorded.' },
-      { area: 'Response and follow-up', hypothesis: 'A consistent response and follow-up workflow may reduce manual coordination.', validation: 'Ask who responds to new enquiries, typical response time and how follow-ups are tracked.' },
-      { area: 'Online presence', hypothesis: 'The business may benefit from reviewing how clearly its services and contact options are presented online.', validation: 'Review the public website together with the business owner; no live website scan was performed by this report.' }
-    ],
-    recommendedService: 'Discovery call first; recommend website, WhatsApp automation or CRM only after a confirmed need.',
-    discoveryQuestions: ['How do new customers currently discover and contact your business?', 'Where do you record enquiries and follow-ups today?', 'What is the one improvement you would prioritize this quarter?', 'Who would evaluate and approve a solution, and what budget or timeline should we plan around?'],
-    experiment: ['Agree on one measurable enquiry or follow-up problem.', 'Record a baseline for the current process with the prospect.', 'Run a small, time-boxed workflow pilot with the prospect’s approval.', 'Review actual results together before discussing a paid rollout.'],
-    proposalOutline: ['Confirmed business problem and current workflow', 'Agreed scope and exclusions', 'Implementation timeline and responsibilities', 'One-time and recurring fees, with assumptions', 'Success measures, support terms and review date'],
-    confidence: 'Low until the prospect confirms a business problem and the relevant workflow.',
-    caveats: ['This report uses saved CRM information only.', 'No live website, SEO, social profile, traffic, competitor or patient-volume audit was performed.', 'Opportunity statements are hypotheses, not claims about this business.', 'No buying intent, revenue impact or conversion outcome is guaranteed.']
-  };
-  let report = fallback, mode = 'rules', provider = '';
-  if (aiConfigured()) {
-    const ai = await askJson(
-      'You are a careful B2B growth consultant for an Indian small technology company. Produce a practical prospect opportunity brief using ONLY supplied CRM facts. Never claim you visited or scanned a website. Never invent website features, SEO rankings, traffic, social activity, patient counts, revenue, pain points, competitors, buying intent or outcomes. Separate observed facts from hypotheses and give a validation question for each hypothesis. Recommend discovery before selling. No guarantees, medical claims, pressure or fabricated personalization. Return JSON: executiveSummary string; observedFacts array of strings; opportunities array of objects {area,hypothesis,validation}; recommendedService string; discoveryQuestions array of strings; experiment array of strings; proposalOutline array of strings; confidence string; caveats array of strings.',
-      JSON.stringify(context)
-    );
-    if (ai?.data) {
-      const d = ai.data;
-      const strings = (v, max, limit) => Array.isArray(v) ? v.slice(0, limit).map(x => safeText(x, max)).filter(Boolean) : [];
-      const opportunities = Array.isArray(d.opportunities) ? d.opportunities.slice(0, 5).map(x => ({ area: safeText(x?.area, 100), hypothesis: safeText(x?.hypothesis, 350), validation: safeText(x?.validation, 350) })).filter(x => x.area && x.hypothesis && x.validation) : [];
-      report = {
-        executiveSummary: safeText(d.executiveSummary, 700) || fallback.executiveSummary,
-        observedFacts: strings(d.observedFacts, 300, 8).length ? strings(d.observedFacts, 300, 8) : fallback.observedFacts,
-        opportunities: opportunities.length ? opportunities : fallback.opportunities,
-        recommendedService: safeText(d.recommendedService, 350) || fallback.recommendedService,
-        discoveryQuestions: strings(d.discoveryQuestions, 300, 7).length ? strings(d.discoveryQuestions, 300, 7) : fallback.discoveryQuestions,
-        experiment: strings(d.experiment, 300, 6).length ? strings(d.experiment, 300, 6) : fallback.experiment,
-        proposalOutline: strings(d.proposalOutline, 250, 7).length ? strings(d.proposalOutline, 250, 7) : fallback.proposalOutline,
-        confidence: safeText(d.confidence, 250) || fallback.confidence,
-        caveats: strings(d.caveats, 250, 6).length ? strings(d.caveats, 250, 6) : fallback.caveats
-      };
-      mode = 'ai-assisted'; provider = ai.provider || '';
-    }
-  }
-  res.json({ lead: { id: lead.id, name: lead.name }, mode, provider, generatedAt: now(), report, disclaimer: 'Internal sales research aid only. Validate all hypotheses with the business before preparing or sending a proposal.' });
-});
 
 app.get('/api/leads', (req, res) => {
   const q = safeText(req.query.q, 120).toLowerCase();
   const status = safeText(req.query.status, 30);
-  const wa = safeText(req.query.wa, 20), stage = safeText(req.query.stage, 30), lang = LANGS.includes(req.query.lang) ? req.query.lang : 'en';
   let items = [...db.leads];
   if (status && status !== 'all') items = items.filter(x => x.status === status);
   if (q) items = items.filter(x => [x.name, x.industry, x.location, x.need, x.email].join(' ').toLowerCase().includes(q));
-  if (wa === 'ready') items = items.filter(x => isWhatsappReady(x.whatsapp));
-  if (wa === 'none') items = items.filter(x => !isWhatsappReady(x.whatsapp));
-  if (stage && stage !== 'all') items = items.filter(x => (x.outreach?.stage || 'not_started') === stage);
-  res.json({ leads: items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(x => decorate(x, lang)) });
+  res.json({ leads: items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) });
 });
 
 app.post('/api/leads', (req, res) => {
@@ -455,9 +169,8 @@ app.post('/api/leads', (req, res) => {
     status: ['new','qualified','contacted','proposal','negotiation','won','lost'].includes(b.status) ? b.status : 'new',
     notes: safeText(b.notes, 2000), createdAt: now(), updatedAt: now()
   };
-  ensureWhatsapp(lead); ensureOutreach(lead);
   db.leads.unshift(lead); log('lead_created', { leadId: lead.id, name: lead.name });
-  res.status(201).json({ lead: decorate(lead) });
+  res.status(201).json({ lead });
 });
 
 app.patch('/api/leads/:id', (req, res) => {
@@ -471,9 +184,8 @@ app.patch('/api/leads/:id', (req, res) => {
   if ('fitScore' in b) lead.fitScore = Math.max(0, Math.min(100, Number(b.fitScore) || 0));
   if ('status' in b && ['new','qualified','contacted','proposal','negotiation','won','lost'].includes(b.status)) lead.status = b.status;
   if (!['won', 'lost'].includes(lead.status)) delete lead.closedAt; else lead.closedAt ||= now();
-  if ('phone' in b || 'location' in b) ensureWhatsapp(lead, { force: 'phone' in b });
   lead.updatedAt = now(); save();
-  res.json({ lead: decorate(lead) });
+  res.json({ lead });
 });
 
 app.delete('/api/leads/:id', (req, res) => {
@@ -659,65 +371,41 @@ async function findCandidates(city, industry, count) {
   return { items: await fetchOsmBusinesses(city, count), source: 'OpenStreetMap' };
 }
 
-// contact 'whatsapp' keeps only businesses with a WhatsApp-capable number (a mobile, or a number their own website links to WhatsApp).
-// contact 'any' keeps every verified business that publishes a phone or email.
-const parseWaLink = (digits, country) => { const p = parsePhone(`+${digits}`, country); return p?.iso ? p : parsePhone(digits, country) || p; };
-
-async function discoverForMarket({ city, service, industry, count, contact = 'any', onStep = () => {} }) {
+async function discoverForMarket({ city, service, industry, count }) {
   const added = []; const seen = new Set();
-  const country = countryOfMarket(city), wantWa = contact === 'whatsapp';
   const industryWords = String(industry || '').toLowerCase().split(/[,;\s]+/).filter(x => x.length > 3);
   const keyOf = n => n.toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
-  db.noWhatsapp ||= [];
   const known = new Set([...db.leads.map(x => keyOf(x.name)), ...db.rejected]);
-  const noWa = new Set(db.noWhatsapp);
   const relevant = item => industryWords.some(w => `${item.category} ${item.name}`.toLowerCase().includes(w));
-  const listingWa = item => bestWhatsapp([{ raw: item.phone, source: 'Mobile number on their Google Maps listing' }], country);
   // Search more pages until the target is met. SERP_MAX_PER_RUN caps credits spent per run.
   const rounds = Math.max(1, Number(process.env.SERP_MAX_PER_RUN) || 8);
-  let source = '', totalFound = 0, skippedNoWhatsapp = 0, listingOnly = 0;
+  let source = '', totalFound = 0;
   for (let round = 0; round < rounds && added.length < count; round++) {
     let batch;
-    onStep(`${city}: searching (page ${round + 1})`);
     try { batch = await findCandidates(city, industry, count); }
     catch (error) { if (!round) throw error; break; }
     source = batch.source; totalFound += batch.items.length;
-    const queue = batch.items.filter(item => {
+    const candidates = batch.items;
+    const queue = candidates.filter(item => {
       const key = keyOf(item.name);
-      if (!key || seen.has(key) || known.has(key) || (wantWa && noWa.has(key))) return false;
-      // A business with no website can still be messaged on WhatsApp when its map listing shows a mobile number.
-      if (!item.website && !(wantWa && isWhatsappReady(listingWa(item)))) return false;
+      if (!item.website || !key || seen.has(key) || known.has(key)) return false;
       seen.add(key); return true;
-    }).sort((a, b) => (relevant(b) - relevant(a)) || (wantWa ? isWhatsappReady(listingWa(b)) - isWhatsappReady(listingWa(a)) : 0));
+    }).sort((a, b) => relevant(b) - relevant(a));
     for (let i = 0; i < queue.length && added.length < count; i += 5) {
-      onStep(`${city}: checking businesses (${added.length} of ${count} saved)`);
-      const checked = await Promise.all(queue.slice(i, i + 5).map(async item => ({ item, site: item.website ? await verifyBusiness(item, { country, wantWhatsapp: wantWa }) : null })));
+      const checked = await Promise.all(queue.slice(i, i + 5).map(async item => ({ item, site: await verifyBusiness(item) })));
       for (const { item, site } of checked) {
-        const key = keyOf(item.name);
-        const listing = listingWa(item), listingOk = wantWa && isWhatsappReady(listing);
-        if (!site && !listingOk) { if (item.website) db.rejected = [...db.rejected, key].slice(-2000); continue; }
-        if (added.length >= count || db.leads.some(x => keyOf(x.name) === key)) continue;
-        const wa = bestWhatsapp([
-          ...(site?.whatsapp || []).map(d => ({ parsed: parseWaLink(d, country), confirmed: true })),
-          ...(site?.phones || []).map(p => ({ parsed: p, source: 'Mobile number on their website' })),
-          { raw: item.phone, source: 'Mobile number on their Google Maps listing' }
-        ], country);
-        if (wantWa && !isWhatsappReady(wa)) { skippedNoWhatsapp++; db.noWhatsapp = [...db.noWhatsapp, key].slice(-3000); continue; }
-        const ai = site ? await qualify(item, site, service) : null;
-        if (!site) listingOnly++;
+        if (!site) { db.rejected = [...db.rejected, keyOf(item.name)].slice(-2000); continue; }
+        if (added.length >= count || db.leads.some(x => keyOf(x.name) === keyOf(item.name))) continue;
+        const ai = await qualify(item, site, service);
         const lead = {
-          id: id(), name: item.name, website: site?.website || item.website || '', industry: item.category,
-          location: item.address ? `${item.address}, ${city}` : city, country,
-          contact: '', email: site?.email || item.email || '', phone: wa.display || site?.phone || item.phone || '',
-          whatsapp: { status: wa.status, number: wa.number, display: wa.display, type: wa.type, country: wa.country, source: wa.source },
-          outreach: { stage: 'not_started', nextStepAt: '', history: [] },
+          id: id(), name: item.name, website: site.website, industry: item.category,
+          location: item.address ? `${item.address}, ${city}` : city,
+          contact: '', email: site.email, phone: site.phone,
           need: ai ? ai.need : `Potential fit for ${service}. Need not yet assessed.`,
-          evidence: site
-            ? `Website live and contact published on it. WhatsApp: ${wa.source}.${ai ? ` Site says: "${ai.quote}"` : ''}`
-            : `Listed on Google Maps with a mobile number (${wa.source}). Website could not be verified.`,
-          sourceUrl: item.sourceUrl || osmSource(item.element), fitScore: Math.min(100, (ai ? ai.fitScore : site ? 50 : 40) + (wa.status === 'confirmed' ? 10 : 0)), estimatedValue: 0, status: 'new',
+          evidence: `Website live and contact published on it.${ai ? ` Site says: "${ai.quote}"` : ''}`,
+          sourceUrl: item.sourceUrl || osmSource(item.element), fitScore: ai ? ai.fitScore : 50, estimatedValue: 0, status: 'new',
           notes: `Target industry: ${industry}. ${ai ? `AI assessment by ${ai.provider}.` : 'AI assessment unavailable.'} Buying intent is not verified.`,
-          ...(site ? { verifiedAt: now() } : {}), createdAt: now(), updatedAt: now()
+          verifiedAt: now(), createdAt: now(), updatedAt: now()
         };
         db.leads.unshift(lead); added.push(lead);
       }
@@ -725,54 +413,23 @@ async function discoverForMarket({ city, service, industry, count, contact = 'an
     save();
     if (source === 'OpenStreetMap') break;
   }
-  const whatsappReady = added.filter(l => isWhatsappReady(l.whatsapp)).length;
-  log('opportunities_discovered', { count: added.length, whatsappReady, skippedNoWhatsapp, service, city, source });
+  log('opportunities_discovered', { count: added.length, service, city, source });
   const uri = source === 'OpenStreetMap' ? 'https://www.openstreetmap.org/copyright' : 'https://serpapi.com/google-maps-api';
-  return { added, totalFound, whatsappReady, skippedNoWhatsapp, listingOnly, sources: [{ title: source, uri }], city, source, note: 'Verify each business before outreach.' };
+  return { added, totalFound, sources: [{ title: source, uri }], city, source, note: 'Verify each business before outreach.' };
 }
 
-// Discovery for one or more cities. Each city gets an equal share of the target, and one failing city does not stop the others.
-async function discoverCities({ cities, service, industry, count, contact, onStep }) {
-  const per = Math.max(1, Math.ceil(count / cities.length)), out = { added: [], totalFound: 0, whatsappReady: 0, skippedNoWhatsapp: 0, listingOnly: 0, perCity: [], errors: [], sources: [] };
-  for (const city of cities) {
-    try {
-      const r = await discoverForMarket({ city, service, industry, count: per, contact, onStep });
-      out.added.push(...r.added); out.totalFound += r.totalFound; out.whatsappReady += r.whatsappReady; out.skippedNoWhatsapp += r.skippedNoWhatsapp; out.listingOnly += r.listingOnly;
-      out.perCity.push({ city, found: r.totalFound, added: r.added.length, whatsappReady: r.whatsappReady, skipped: r.skippedNoWhatsapp });
-      for (const s of r.sources) if (s.title && !out.sources.some(x => x.title === s.title)) out.sources.push(s);
-    } catch (error) {
-      out.errors.push({ city, message: safeText(error.message, 300) });
-      out.perCity.push({ city, found: 0, added: 0, whatsappReady: 0, skipped: 0 });
-    }
-  }
-  return out;
-}
-
-const discoverJobs = new Map();
-const readCities = body => [...new Set((Array.isArray(body?.cities) ? body.cities : [body?.city || COMPANY_CITY]).map(x => safeText(x, 120)).filter(Boolean))].slice(0, 5);
-
-app.post('/api/agents/discover', (req, res) => {
-  const cities = readCities(req.body);
+app.post('/api/agents/discover', async (req, res) => {
+  const city = safeText(req.body?.city || COMPANY_CITY, 120);
   const service = safeText(req.body?.service || services[0], 160);
   const industry = safeText(req.body?.industry || 'businesses with visible digital or operational needs', 160);
-  const count = Math.max(3, Math.min(50, Number(req.body?.count) || 20));
-  const contact = req.body?.contact === 'any' ? 'any' : 'whatsapp';
-  if (!cities.length) return res.status(400).json({ error: 'Add at least one city.' });
-  if ([...discoverJobs.values()].some(j => j.status === 'working')) return res.status(409).json({ error: 'A discovery run is already in progress. Wait for it to finish.' });
-  for (const [k, j] of discoverJobs) if (Date.now() - j.at > 3600000) discoverJobs.delete(k);
-  // Discovery takes minutes, longer than a hosting proxy waits for one request, so it runs as a job that the page checks.
-  const jobId = id(), job = { status: 'working', step: 'Starting…', at: Date.now() };
-  discoverJobs.set(jobId, job);
-  discoverCities({ cities, service, industry, count, contact, onStep: step => { job.step = step; } }).then(r => {
-    if (!r.added.length && r.errors.length === cities.length) return Object.assign(job, { status: 'failed', error: r.errors[0].message || 'Discovery failed. Retry later.' });
-    Object.assign(job, { status: 'done', step: 'Done', result: { ...r, note: `Source: ${r.sources.map(s => s.title).join(', ') || 'public map data'}. Verify the business and need before contacting.` } });
-  }).catch(error => Object.assign(job, { status: 'failed', error: safeText(error.message, 300) || 'Discovery failed. Retry later.' }));
-  res.status(202).json({ jobId });
-});
-app.get('/api/agents/discover/:jobId', (req, res) => {
-  const job = discoverJobs.get(req.params.jobId);
-  if (!job) return res.status(404).json({ error: 'Discovery job not found. Start again.' });
-  res.json({ status: job.status, step: job.step, error: job.error || '', result: job.result || null });
+  const count = Math.max(3, Math.min(50, Number(req.body?.count) || 50));
+  try {
+    const result = await discoverForMarket({ city, service, industry, count });
+    res.json({ ...result, note: `Source: ${result.source}. Verify the business and need before contacting.` });
+  } catch (error) {
+    console.error('Discovery failed:', error.message);
+    res.status(502).json({ error: error.message || 'Free public-data discovery failed. Retry later.' });
+  }
 });
 
 app.post('/api/agents/proposal', async (req, res) => {
@@ -818,10 +475,6 @@ app.post('/api/agents/daily-plan', async (_req, res) => {
   const active = db.leads.filter(x => ['qualified','contacted','proposal','negotiation'].includes(x.status)).slice(0, 5);
   const actions = [];
   due.slice(0, 3).forEach(x => actions.push(`Follow up with ${x.leadName}: ${x.note} (10–15 min).`));
-  const o = outreachSummary(db);
-  if (o.replied) actions.unshift(`Answer ${o.replied} WhatsApp ${o.replied === 1 ? 'reply' : 'replies'} first and offer the audit call.`);
-  if (o.due) actions.push(`Send ${o.due} WhatsApp follow-up${o.due === 1 ? '' : 's'} that ${o.due === 1 ? 'is' : 'are'} due (Outreach tab).`);
-  if (o.ready && o.sentToday < o.dailyLimit) actions.push(`Send the first WhatsApp message to the top ${Math.min(o.ready, o.dailyLimit - o.sentToday)} ready leads (${o.sentToday} sent today, limit ${o.dailyLimit} a day).`);
   fresh.slice(0, 3).forEach(x => actions.push(`Verify ${x.name}'s website, decision-maker and actual need before qualifying (15 min).`));
   active.slice(0, 3).forEach(x => actions.push(`Move ${x.name} forward: confirm next step and update CRM status (15 min).`));
   if (!actions.length) actions.push('Add 3 manually verified target businesses to CRM, then research their needs and identify the right contact.');
@@ -831,7 +484,7 @@ app.post('/api/agents/daily-plan', async (_req, res) => {
   res.json({ plan, dueFollowups: due.length, generatedAt: now(), generator: 'free_rules' });
 });
 
-// Autonomous opportunity research: discovery only. It never contacts prospects or sends messages. The owner sends each WhatsApp message by hand from the Outreach tab.
+// Autonomous opportunity research: discovery only. It never contacts prospects or sends messages.
 const autopilotState = { running: false };
 const localDateKey = (date = new Date(), timezone = 'Asia/Kolkata') => new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
 const localClock = (date = new Date(), timezone = 'Asia/Kolkata') => new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date);
@@ -841,14 +494,14 @@ async function runAutopilot(trigger = 'manual') {
   autopilotState.running = true;
   const config = db.autopilot;
   const startedAt = now();
-  const run = { id: id(), startedAt, finishedAt: '', trigger, status: 'running', markets: [], added: 0, whatsappReady: 0, skippedNoWhatsapp: 0, errors: [] };
+  const run = { id: id(), startedAt, finishedAt: '', trigger, status: 'running', markets: [], added: 0, errors: [] };
   config.runs.unshift(run); config.runs = config.runs.slice(0, 30);
   const today = localDateKey(new Date(), config.timezone || 'Asia/Kolkata');
   config.lastRunAt = startedAt; save();
   try {
     const markets = Array.isArray(config.markets) ? config.markets.filter(Boolean) : [];
     if (!markets.length) throw new Error('Add at least one target market before running Autopilot.');
-    const count = Math.max(1, Math.min(10, Number(config.dailyTargets) || 2));
+    const count = Math.max(1, Math.min(5, Number(config.dailyTargets) || 2));
     const startIndex = Number(config.marketCursor || 0) % markets.length;
     const selectedMarkets = Array.from({ length: Math.min(count, markets.length) }, (_, i) => markets[(startIndex + i) % markets.length]);
     config.marketCursor = (startIndex + selectedMarkets.length) % markets.length;
@@ -858,11 +511,10 @@ async function runAutopilot(trigger = 'manual') {
           city,
           service: safeText(config.service || services[0], 160),
           industry: safeText(config.industry || 'businesses with visible digital or operational needs', 300),
-          count: Math.max(3, Math.min(10, Number(config.countPerMarket) || 3)),
-          contact: config.contactMode === 'any' ? 'any' : 'whatsapp'
+          count: Math.max(3, Math.min(5, Number(config.countPerMarket) || 3))
         });
-        run.markets.push({ city, found: result.totalFound, added: result.added.length, whatsappReady: result.whatsappReady, skipped: result.skippedNoWhatsapp, sources: result.sources.slice(0, 8) });
-        run.added += result.added.length; run.whatsappReady += result.whatsappReady; run.skippedNoWhatsapp += result.skippedNoWhatsapp;
+        run.markets.push({ city, found: result.totalFound, added: result.added.length, sources: result.sources.slice(0, 8) });
+        run.added += result.added.length;
       } catch (error) {
         run.errors.push({ city, message: safeText(error.message, 300) });
         run.markets.push({ city, found: 0, added: 0, sources: [] });
@@ -871,8 +523,7 @@ async function runAutopilot(trigger = 'manual') {
       await sleep(1200);
     }
     run.status = run.errors.length === selectedMarkets.length ? 'failed' : run.errors.length ? 'partial' : 'completed';
-    const o = outreachSummary(db);
-    run.report = `${run.added} new prospects saved (${run.whatsappReady} WhatsApp-ready) from ${selectedMarkets.length} cities${run.skippedNoWhatsapp ? `; ${run.skippedNoWhatsapp} skipped for having no WhatsApp-capable number` : ''}. Outreach queue: ${o.ready} ready for a first message, ${o.due} follow-ups due, ${o.replied} replies waiting. Messages are never sent automatically.`;
+    run.report = `${run.added} new prospects saved from ${selectedMarkets.length} rotating markets. Review evidence and prioritize high-fit prospects before outreach.`;
     run.finishedAt = now();
     if (run.status === 'completed' || run.status === 'partial') config.lastRunDate = today;
     save();
@@ -899,21 +550,20 @@ async function maybeScheduleAutopilot(trigger = 'scheduler') {
 
 app.get('/api/autopilot', (_req, res) => {
   const { runs = [], ...settings } = db.autopilot || defaultAutopilot();
-  res.json({ settings, runs, running: autopilotState.running, presets: presetList(), outreach: outreachSummary(db) });
+  res.json({ settings, runs, running: autopilotState.running });
 });
 app.put('/api/autopilot', (req, res) => {
   const b = req.body || {};
   const current = db.autopilot || defaultAutopilot();
-  const markets = Array.isArray(b.markets) ? [...new Set(b.markets.map(x => safeText(x, 120)).filter(Boolean))].slice(0, 40) : current.markets;
+  const markets = Array.isArray(b.markets) ? [...new Set(b.markets.map(x => safeText(x, 120)).filter(Boolean))].slice(0, 20) : current.markets;
   if (!markets.length) return res.status(400).json({ error: 'Keep at least one target market in the rotation.' });
   const runAt = /^([01]\d|2[0-3]):[0-5]\d$/.test(b.runAt || '') ? b.runAt : current.runAt;
   db.autopilot = {
     ...current,
     enabled: typeof b.enabled === 'boolean' ? b.enabled : current.enabled,
     runAt,
-    dailyTargets: Math.max(1, Math.min(10, Number(b.dailyTargets) || current.dailyTargets || 2)),
-    countPerMarket: Math.max(3, Math.min(10, Number(b.countPerMarket) || current.countPerMarket || 3)),
-    contactMode: ['whatsapp', 'any'].includes(b.contactMode) ? b.contactMode : current.contactMode || 'whatsapp',
+    dailyTargets: Math.max(1, Math.min(5, Number(b.dailyTargets) || current.dailyTargets || 2)),
+    countPerMarket: Math.max(3, Math.min(5, Number(b.countPerMarket) || current.countPerMarket || 3)),
     markets,
     industry: safeText(b.industry ?? current.industry, 300),
     service: safeText(b.service ?? current.service ?? services[0], 160)
@@ -925,6 +575,99 @@ app.post('/api/autopilot/run', async (_req, res) => {
   const result = await runAutopilot('manual');
   res.json({ run: result });
 });
+
+// Public-facing plans and enquiry capture. Checkout stays disabled until a payment provider is configured.
+const publicPlans = [
+  { id: 'starter', name: 'Starter', price: 4999, description: 'A focused starting point for improving your digital operations.', features: ['Monthly growth review', 'One core improvement area', 'Email support'] },
+  { id: 'growth', name: 'Growth', price: 9999, description: 'Ongoing digital growth support for an active business.', features: ['Growth strategy and review', 'Website or automation improvements', 'Lead journey recommendations', 'Priority support'] },
+  { id: 'scale', name: 'Scale', price: 19999, description: 'A broader technology and growth partnership.', features: ['Multi-workflow improvement', 'CRM and automation support', 'Monthly performance review', 'Dedicated planning'] }
+];
+app.get('/public/plans', (_req, res) => res.json({ plans: publicPlans, checkoutConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) }));
+app.post('/public/enquiry', rateLimit({ windowMs: 60_000, limit: 5 }), (req, res) => {
+  const b = req.body || {};
+  if (safeText(b.website, 200)) return res.json({ ok: true, message: 'Thank you. Your enquiry has been received.' });
+  const name = safeText(b.name, 120), email = safeText(b.email, 180), phone = safeText(b.phone, 40);
+  if (!name || (!email && !phone) || b.consent !== true) return res.status(400).json({ error: 'Name, email or phone, and contact consent are required.' });
+  const enquiry = { id: id(), name, email, phone, industry: safeText(b.industry, 120), location: safeText(b.location, 120), service: safeText(b.service, 120), need: safeText(b.need, 1200), createdAt: now(), status: 'new' };
+  db.publicEnquiries.unshift(enquiry); save(); log('public_enquiry_received', { enquiryId: enquiry.id, service: enquiry.service });
+  res.status(201).json({ ok: true, message: 'Thank you. Your enquiry has been received. Our team will contact you.' });
+});
+app.post('/public/checkout', (_req, res) => res.status(503).json({ error: 'Online checkout is not configured yet. Please send a project enquiry instead.' }));
+
+// Human-led WhatsApp outreach queue. The server only prepares links and records the owner's actions.
+const waMessage = (lead, lang, step) => {
+  const name = lead.contact || lead.name;
+  const text = {
+    en: [`Hello ${name}, I’m reaching out from ${COMPANY_NAME}, Pune. We help businesses improve operations and generate better enquiries with practical digital solutions. Would you be open to a brief conversation? Reply STOP if you’d prefer no further messages.`, `Hello ${name}, just following up on my earlier note. Is improving your digital workflow or customer enquiries a current priority? Reply STOP to opt out.`, `Hello ${name}, one last follow-up from my side. If this is not relevant, no problem — I’ll close this here. Reply STOP to opt out.`],
+    mr: [`नमस्कार ${name}, मी ${COMPANY_NAME}, पुणे येथून संपर्क करत आहे. डिजिटल सोल्यूशन्सच्या मदतीने व्यवसायाची कामे आणि ग्राहक चौकशी सुधारण्यात आम्ही मदत करतो. थोडक्यात बोलण्यासाठी वेळ मिळेल का? पुढील संदेश नको असल्यास STOP लिहा.`, `नमस्कार ${name}, आधीच्या संदेशाबाबत हा छोटासा follow-up. डिजिटल कामकाज किंवा ग्राहक चौकशी सुधारणे सध्या तुमच्यासाठी महत्त्वाचे आहे का? संदेश नको असल्यास STOP लिहा.`, `नमस्कार ${name}, हा शेवटचा follow-up. सध्या गरज नसेल तर काही हरकत नाही. पुढील संदेश नको असल्यास STOP लिहा.`],
+    hi: [`नमस्ते ${name}, मैं ${COMPANY_NAME}, पुणे से संपर्क कर रहा हूँ। हम डिजिटल समाधानों से व्यवसाय की प्रक्रियाएँ और ग्राहक पूछताछ बेहतर बनाने में मदद करते हैं। क्या संक्षिप्त बातचीत संभव है? आगे संदेश नहीं चाहिए तो STOP लिखें।`, `नमस्ते ${name}, पिछले संदेश के संदर्भ में छोटा सा follow-up। क्या डिजिटल कामकाज या ग्राहक पूछताछ सुधारना अभी आपकी प्राथमिकता है? संदेश रोकने के लिए STOP लिखें।`, `नमस्ते ${name}, यह मेरी ओर से आखिरी follow-up है। अभी ज़रूरत न हो तो कोई बात नहीं। आगे संदेश नहीं चाहिए तो STOP लिखें।`]
+  };
+  return (text[lang] || text.en)[step];
+};
+const buildWaLead = (lead, lang) => {
+  const state = db.outreach[lead.id] || { stage: 'not_started', sentAt: '', nextStepAt: '' };
+  const digits = String(lead.phone || '').replace(/\D/g, '');
+  const valid = digits.length >= 10 && digits.length <= 13;
+  const step = state.stage === 'not_started' ? 'first' : state.stage === 'sent1' ? 'followup1' : state.stage === 'sent2' ? 'followup2' : 'none';
+  const message = step === 'none' ? '' : waMessage(lead, lang, step === 'first' ? 0 : step === 'followup1' ? 1 : 2);
+  const labels = { not_started: 'Not contacted', sent1: 'First message sent', sent2: 'Follow-up 1 sent', sent3: 'Follow-up 2 sent', replied: 'Replied', call_booked: 'Call booked', proposal_sent: 'Proposal sent', no_reply: 'Closed · no reply', not_interested: 'Not interested', bad_number: 'Bad number' };
+  const next = { not_started: 'Send first message', sent1: 'Wait before follow-up', sent2: 'Wait before final follow-up', sent3: 'Await response', replied: 'Reply and qualify', call_booked: 'Hold the call', proposal_sent: 'Follow up on proposal', no_reply: 'Closed', not_interested: 'Closed', bad_number: 'Use another channel' };
+  return { ...lead, wa: { status: !digits ? 'none' : valid ? 'likely' : 'invalid', source: 'Phone format only; not verified on WhatsApp', display: lead.phone || '', link: valid ? `https://wa.me/${digits.length === 10 ? `91${digits}` : digits}${message ? `?text=${encodeURIComponent(message)}` : ''}` : '', message, step, stage: state.stage, stageLabel: labels[state.stage] || labels.not_started, nextStep: next[state.stage] || next.not_started, nextStepAt: state.nextStepAt || '' } };
+};
+app.get('/api/outreach', (req, res) => {
+  const lang = ['en','mr','hi'].includes(req.query.lang) ? req.query.lang : 'en';
+  const items = db.leads.map(l => buildWaLead(l, lang));
+  const today = new Date().toISOString().slice(0,10);
+  const sentToday = (db.outreachEvents || []).filter(x => x.action === 'sent' && x.at.slice(0,10) === today).length;
+  const groups = { replied: [], due: [], ready: [], booked: [], waiting: [], other: [], closed: [] };
+  for (const l of items) {
+    const st = l.wa.stage;
+    if (['no_reply','not_interested','bad_number'].includes(st)) groups.closed.push(l);
+    else if (st === 'replied') groups.replied.push(l);
+    else if (st === 'call_booked' || st === 'proposal_sent') groups.booked.push(l);
+    else if (['sent1','sent2','sent3'].includes(st)) {
+      if (l.wa.nextStepAt && l.wa.nextStepAt <= now() && st !== 'sent3') groups.due.push(l); else groups.waiting.push(l);
+    } else if (!l.phone || !l.wa.link) groups.other.push(l); else groups.ready.push(l);
+  }
+  res.json({ summary: { replied: groups.replied.length, due: groups.due.length, ready: groups.ready.length, waiting: groups.waiting.length, booked: groups.booked.length, sentToday, dailyLimit: 20 }, ...groups });
+});
+app.post('/api/outreach/:id', (req, res) => {
+  const lead = db.leads.find(x => x.id === req.params.id); if (!lead) return res.status(404).json({ error: 'Lead not found.' });
+  const action = safeText(req.body?.action, 30), allowed = ['sent','replied','call_booked','proposal_sent','no_reply','not_interested','bad_number','reset'];
+  if (!allowed.includes(action)) return res.status(400).json({ error: 'Unsupported outreach action.' });
+  const previous = db.outreach[lead.id] || { stage: 'not_started' };
+  const stages = { sent: previous.stage === 'sent1' ? 'sent2' : previous.stage === 'sent2' ? 'sent3' : 'sent1', replied: 'replied', call_booked: 'call_booked', proposal_sent: 'proposal_sent', no_reply: 'no_reply', not_interested: 'not_interested', bad_number: 'bad_number', reset: 'not_started' };
+  const stage = stages[action];
+  const nextStepAt = action === 'sent' ? new Date(Date.now() + 48*3600*1000).toISOString() : '';
+  db.outreach[lead.id] = { stage, sentAt: action === 'sent' ? now() : previous.sentAt, nextStepAt };
+  db.outreachEvents ||= []; db.outreachEvents.unshift({ id: id(), leadId: lead.id, action, at: now() });
+  if (action === 'sent') { lead.status = 'contacted'; lead.updatedAt = now(); }
+  if (action === 'call_booked') db.followups.unshift({ id: id(), leadId: lead.id, leadName: lead.name, note: 'Hold booked discovery call', dueAt: new Date(Date.now()+24*3600*1000).toISOString(), done: false, createdAt: now() });
+  save(); res.json({ ok: true });
+});
+
+// Revenue ledger: manual tracking only; no automatic charges or recurring payment collection.
+const revenueSummary = () => {
+  const payments = db.revenuePayments || [], subs = db.revenueSubscriptions || [];
+  return { paid: payments.filter(x=>x.status==='paid').reduce((s,x)=>s+Number(x.amount||0),0), pending: payments.filter(x=>x.status==='pending').reduce((s,x)=>s+Number(x.amount||0),0), overdue: payments.filter(x=>x.status==='pending' && x.dueAt && x.dueAt < new Date().toISOString().slice(0,10)).length, activeMrr: subs.filter(x=>x.status==='active').reduce((s,x)=>s+Number(x.amount||0)/(x.billing==='yearly'?12:1),0), subscriptions: subs.filter(x=>x.status==='active').length };
+};
+app.get('/api/revenue', (_req,res)=>res.json({ summary: revenueSummary(), payments: db.revenuePayments || [], subscriptions: db.revenueSubscriptions || [] }));
+app.post('/api/revenue/payments', (req,res)=>{ const b=req.body||{}, customer=safeText(b.customer,140), amount=Number(b.amount); if(!customer||!Number.isFinite(amount)||amount<=0) return res.status(400).json({error:'Customer and a positive amount are required.'}); const payment={id:id(),customer,amount,service:safeText(b.service,160),dueAt:safeText(b.dueAt,20),reference:safeText(b.reference,120),status:'pending',createdAt:now()}; db.revenuePayments.unshift(payment); save(); res.status(201).json({payment}); });
+app.patch('/api/revenue/payments/:id',(req,res)=>{ const p=(db.revenuePayments||[]).find(x=>x.id===req.params.id); if(!p)return res.status(404).json({error:'Payment not found.'}); if(!['paid','pending'].includes(req.body?.status))return res.status(400).json({error:'Invalid payment status.'}); p.status=req.body.status; save(); res.json({payment:p}); });
+app.post('/api/revenue/subscriptions',(req,res)=>{ const b=req.body||{}, customer=safeText(b.customer,140), plan=safeText(b.plan,100), amount=Number(b.amount); if(!customer||!plan||!Number.isFinite(amount)||amount<=0)return res.status(400).json({error:'Customer, plan and a positive amount are required.'}); const subscription={id:id(),customer,plan,amount,billing:b.billing==='yearly'?'yearly':'monthly',nextBillingAt:safeText(b.nextBillingAt,20),status:'active',createdAt:now()}; db.revenueSubscriptions.unshift(subscription); save(); res.status(201).json({subscription}); });
+app.patch('/api/revenue/subscriptions/:id',(req,res)=>{ const sub=(db.revenueSubscriptions||[]).find(x=>x.id===req.params.id); if(!sub)return res.status(404).json({error:'Subscription not found.'}); if(!['active','paused'].includes(req.body?.status))return res.status(400).json({error:'Invalid subscription status.'}); sub.status=req.body.status; save(); res.json({subscription:sub}); });
+app.post('/api/revenue/assistant',(req,res)=>{ const customer=safeText(req.body?.customer,100), message=safeText(req.body?.message,2000); if(!message)return res.status(400).json({error:'Customer message is required.'}); const reply=`Hello${customer?` ${customer}`:''}, thank you for contacting ShrikantAI Innovation. We can help you explore a practical solution for this requirement. To guide you accurately, could you share your business type, the main challenge you want to solve, and your preferred timeline? Our team will review this and suggest the next step.\n\nRegards,\n${COMPANY_NAME}`; res.json({conversation:{reply}}); });
+
+// Rules-based sales intelligence and editable outreach drafts derived only from saved CRM records.
+app.get('/api/sales/intelligence', (_req,res)=>{
+  const open=db.leads.filter(l=>!['won','lost'].includes(l.status)); const today=Date.now();
+  const overdueIds=new Set(db.followups.filter(f=>!f.done && Date.parse(f.dueAt)<=today).map(f=>f.leadId));
+  const priorities=open.map(l=>{ const ageDays=Math.max(0,Math.floor((today-Date.parse(l.updatedAt||l.createdAt||now()))/86400000)); const overdueFollowups=db.followups.filter(f=>f.leadId===l.id&&!f.done&&Date.parse(f.dueAt)<=today).length; const score=Math.min(99,Math.round((Number(l.fitScore)||50)*.55 + ({new:10,qualified:25,contacted:35,proposal:55,negotiation:70}[l.status]||0) + (overdueFollowups?10:0))); const action=overdueFollowups?'Complete the overdue follow-up today':({new:'Verify the need and qualify this prospect',qualified:'Make a personalized first contact',contacted:'Arrange a discovery call or share a proposal',proposal:'Follow up on the proposal',negotiation:'Clarify decision and agree on next step'}[l.status]||'Review this prospect'); return {id:l.id,name:l.name,score,status:l.status,industry:l.industry,fitScore:Number(l.fitScore)||0,ageDays,action,evidence:l.evidence||l.need||'',estimatedValue:Number(l.estimatedValue)||0,overdueFollowups}; }).sort((a,b)=>b.score-a.score).slice(0,12);
+  const dailyPlan=priorities.slice(0,5).map(l=>({leadId:l.id,leadName:l.name,task:l.action}));
+  res.json({mode:'rules-based',generatedAt:now(),summary:{openLeads:open.length,prioritized:priorities.length,overdueFollowups:priorities.reduce((s,l)=>s+l.overdueFollowups,0)},dailyPlan,priorities,opportunities:open.length?['Review prospects with no verified phone or email.','Validate each prospect’s business need before pitching.','Record outcomes after every call or message.']:[],coaching:'This report uses saved CRM fields and simple rules. Treat scores as prioritization guidance, not a prediction of conversion or guaranteed revenue.'});
+});
+app.post('/api/sales/pitch',(req,res)=>{ const lead=db.leads.find(x=>x.id===safeText(req.body?.leadId,100)); if(!lead)return res.status(404).json({error:'Lead not found.'}); const draft={whatsapp:`Hello ${lead.contact||lead.name}, I’m reaching out from ${COMPANY_NAME}. We help businesses with ${lead.need||'practical digital growth and automation solutions'}. Would you be open to a short conversation to understand your current priorities?`,emailSubject:`A practical growth idea for ${lead.name}`,emailBody:`Hello ${lead.contact||lead.name},\n\nI’m reaching out from ${COMPANY_NAME}. We work with businesses on practical digital systems, automation and growth improvements.\n\n${lead.need?`I noticed this possible area: ${lead.need}.\n\n`:''}Would you be available for a brief discovery conversation?\n\nRegards,\n${COMPANY_NAME}`,callOpener:`Hello, this is ${COMPANY_NAME}. Is now a good time for a brief conversation about ${lead.name}'s digital growth priorities?`,objections:[{objection:'We already have a provider.',response:'That makes sense. We can review one specific workflow and only suggest changes if there is a measurable gap.'},{objection:'Please send details.',response:'Certainly. Which business outcome should the overview focus on so it stays relevant?'}],nextFollowup:'If there is no response, follow up once after 2–3 business days; stop if they decline.'}; res.json({mode:'rules-based',lead:{name:lead.name},draft,disclaimer:'Draft generated from saved CRM information. Review all facts and personalize before sending.'}); });
+app.post('/api/sales/audit',(req,res)=>{ const lead=db.leads.find(x=>x.id===safeText(req.body?.leadId,100)); if(!lead)return res.status(404).json({error:'Lead not found.'}); const facts=[`Industry: ${lead.industry||'Not recorded'}`,`Location: ${lead.location||'Not recorded'}`,`Website: ${lead.website||'Not recorded'}`,`Recorded need: ${lead.need||'No specific need recorded'}`]; const report={executiveSummary:`A preliminary opportunity brief for ${lead.name}, based only on information saved in your CRM. Validate the assumptions directly with the business.`,observedFacts:facts,recommendedService:lead.need||'Conduct a discovery call before recommending a service.',confidence:'Low to moderate — CRM evidence only; no direct customer validation.',opportunities:[{area:'Digital presence and enquiries',hypothesis:'There may be an opportunity to improve how prospects discover and contact the business.',validation:'Ask how enquiries arrive today and where potential customers drop off.'},{area:'Workflow automation',hypothesis:'A repetitive administrative workflow may be suitable for automation.',validation:'Ask which repeated task consumes the most staff time each week.'}],discoveryQuestions:['What is the most important business outcome this quarter?','How do new customers currently find and contact you?','Which process is most time-consuming or error-prone?'],experiment:['Select one measurable workflow problem.','Agree on a small baseline and a short pilot.','Compare results before proposing a larger engagement.'],proposalOutline:['Confirmed business problem','Current process and baseline','Recommended scoped solution','Delivery milestones and responsibilities','Commercial terms and success measures'],caveats:['The recorded details may be incomplete or outdated.','Opportunities are hypotheses, not confirmed requirements.','No revenue or conversion outcome is guaranteed.']}; res.json({mode:'rules-based',lead:{name:lead.name},report,disclaimer:'Prepared from CRM records only. Verify facts and obtain the prospect’s consent before further contact.'}); });
 
 // Kept for backward compatibility with the original secure text utility.
 app.post('/automate', auth, async (req, res) => {
@@ -945,67 +688,6 @@ app.use((err, _req, res, _next) => {
   const status = err.message === 'Origin not allowed' ? 403 : err.status || 500;
   res.status(status).json({ error: status === 403 ? 'Request blocked by security policy.' : status < 500 ? 'Invalid request.' : 'Server error. Please retry.' });
 });
-// Revenue desk: manual payment ledger, recurring service plans, and a deterministic first-response sales assistant.
-const ensureRevenue = () => {
-  db.payments ||= [];
-  db.subscriptions ||= [];
-  db.salesConversations ||= [];
-};
-const revenueSummary = () => {
-  ensureRevenue();
-  const paid = db.payments.filter(x => x.status === 'paid').reduce((s, x) => s + Number(x.amount || 0), 0);
-  const pending = db.payments.filter(x => x.status === 'pending').reduce((s, x) => s + Number(x.amount || 0), 0);
-  const activeMrr = db.subscriptions.filter(x => x.status === 'active').reduce((s, x) => s + Number(x.amount || 0) / (x.billing === 'yearly' ? 12 : 1), 0);
-  return { paid, pending, activeMrr, subscriptions: db.subscriptions.filter(x => x.status === 'active').length, overdue: db.payments.filter(x => x.status === 'pending' && x.dueAt && new Date(x.dueAt) < new Date()).length };
-};
-app.get('/api/revenue', (_req, res) => { ensureRevenue(); res.json({ summary: revenueSummary(), payments: db.payments, subscriptions: db.subscriptions }); });
-app.post('/api/revenue/payments', (req, res) => {
-  ensureRevenue(); const body = req.body || {};
-  const customer = safeText(body.customer, 120), amount = Number(body.amount);
-  if (!customer || !Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: 'Customer and a valid positive amount are required.' });
-  const item = { id: id(), customer, amount: Math.round(amount * 100) / 100, service: safeText(body.service, 120), status: body.status === 'paid' ? 'paid' : 'pending', dueAt: safeText(body.dueAt, 40), reference: safeText(body.reference, 120), createdAt: now(), paidAt: body.status === 'paid' ? now() : '' };
-  db.payments.unshift(item); save(); log('payment_recorded', { paymentId: item.id, amount: item.amount, status: item.status }); res.status(201).json({ payment: item, summary: revenueSummary() });
-});
-app.patch('/api/revenue/payments/:id', (req, res) => {
-  ensureRevenue(); const item = db.payments.find(x => x.id === req.params.id); if (!item) return res.status(404).json({ error: 'Payment not found.' });
-  if (['paid', 'pending', 'refunded', 'cancelled'].includes(req.body?.status)) { item.status = req.body.status; item.paidAt = item.status === 'paid' ? now() : ''; }
-  if (req.body?.reference !== undefined) item.reference = safeText(req.body.reference, 120);
-  save(); res.json({ payment: item, summary: revenueSummary() });
-});
-app.post('/api/revenue/subscriptions', (req, res) => {
-  ensureRevenue(); const body = req.body || {}; const customer = safeText(body.customer, 120), plan = safeText(body.plan, 120), amount = Number(body.amount);
-  if (!customer || !plan || !Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: 'Customer, plan and a valid amount are required.' });
-  const item = { id: id(), customer, plan, amount: Math.round(amount * 100) / 100, billing: body.billing === 'yearly' ? 'yearly' : 'monthly', status: 'active', startedAt: now(), nextBillingAt: safeText(body.nextBillingAt, 40), notes: safeText(body.notes, 300) };
-  db.subscriptions.unshift(item); save(); log('subscription_created', { subscriptionId: item.id, plan }); res.status(201).json({ subscription: item, summary: revenueSummary() });
-});
-app.patch('/api/revenue/subscriptions/:id', (req, res) => {
-  ensureRevenue(); const item = db.subscriptions.find(x => x.id === req.params.id); if (!item) return res.status(404).json({ error: 'Subscription not found.' });
-  if (['active', 'paused', 'cancelled'].includes(req.body?.status)) item.status = req.body.status;
-  if (req.body?.nextBillingAt !== undefined) item.nextBillingAt = safeText(req.body.nextBillingAt, 40);
-  save(); res.json({ subscription: item, summary: revenueSummary() });
-});
-app.post('/api/sales/assistant', (req, res) => {
-  ensureRevenue(); const message = safeText(req.body?.message, 1600); const customer = safeText(req.body?.customer, 120) || 'Website visitor';
-  if (!message) return res.status(400).json({ error: 'Enter the customer message first.' });
-  const text = message.toLowerCase();
-  const catalog = [
-    { keys: ['website', 'web development', 'website development'], service: 'Website Development', reply: 'We can help you build a fast, mobile-friendly business website with clear service pages and enquiry capture. To suggest the right scope, may I know your business type and whether you need a new website or a redesign?' },
-    { keys: ['whatsapp', 'automation', 'chatbot'], service: 'WhatsApp Automation', reply: 'We can set up WhatsApp enquiry handling, lead capture and follow-up workflows. Which process would you like to automate first: new enquiries, appointment booking or sales follow-ups?' },
-    { keys: ['crm', 'customer management', 'sales pipeline'], service: 'CRM Software', reply: 'We can configure a CRM around your sales process, customer records and follow-up stages. How many team members will use it, and what do you currently track in spreadsheets?' },
-    { keys: ['laundry', 'dry clean'], service: 'Laundry App', reply: 'We can develop a laundry workflow for orders, pickup and delivery, order status and customer updates. Do you already operate a laundry business, and do you need a customer app, an admin panel or both?' },
-    { keys: ['illaj', 'health app', 'clinic app'], service: 'Illaj Sathi AI App', reply: 'We can discuss an AI-enabled healthcare information product with clear safety boundaries and human review. What user problem are you aiming to solve? We do not position AI as a replacement for a clinician.' },
-    { keys: ['marketing', 'seo', 'social media', 'digital marketing'], service: 'Digital Marketing', reply: 'We can help with a measurable digital marketing plan covering local visibility, content and lead generation. Which outcome matters most right now: more calls, website enquiries or store visits?' }
-  ];
-  const match = catalog.find(x => x.keys.some(k => text.includes(k)));
-  const intent = /price|cost|budget|quote|quotation|rate/.test(text) ? 'pricing' : /demo|meeting|call|talk/.test(text) ? 'meeting' : match ? 'service' : 'general';
-  const reply = intent === 'pricing' ? `Thanks for your interest${match ? ` in ${match.service}` : ''}. Pricing depends on scope and integrations. Could you share the key features you need and your expected launch timeline? We will prepare a clear, itemised quotation.` : intent === 'meeting' ? 'Absolutely. Please share your preferred day and time, your time zone and a contact number/email. Our team will confirm the meeting.' : match?.reply || 'Thanks for contacting ShrikantAI Innovation. We build business websites, WhatsApp automation, CRM systems, laundry applications, Illaj Sathi AI solutions and digital marketing services. Could you briefly describe your business and the result you want to achieve?';
-  const record = { id: id(), customer, message, reply, service: match?.service || '', intent, createdAt: now(), reviewed: false };
-  db.salesConversations.unshift(record); db.salesConversations = db.salesConversations.slice(0, 200); save();
-  res.json({ conversation: record, disclaimer: 'Suggested draft only. A human must review it before sending. This assistant does not diagnose, promise pricing or send messages automatically.' });
-});
-
-
-// Start only after every route and middleware has been registered.
 app.listen(PORT, () => {
   console.log(`ShrikantAI Growth OS API listening on ${PORT}; data directory: ${DATA_DIR}`);
   void maybeScheduleAutopilot('startup');

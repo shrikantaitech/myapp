@@ -1,38 +1,32 @@
-# ShrikantAI Growth OS
+# React + TypeScript + Vite
 
-AI-assisted business growth workspace with CRM, lead discovery, WhatsApp outreach tracking, marketing workflows, revenue records, and a self-hosted video engine.
+This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
-## Technology
+Currently, two official plugins are available:
 
-- React 19 + TypeScript + Vite 8
-- Capacitor 9 / Android
-- Node.js 20+ / Express 5 API
-- Optional Supabase persistence
-- Python FastAPI + FFmpeg video engine
+- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
+- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
 
-## Local setup
+## React Compiler
 
-1. Install Node.js 24 or newer for the complete frontend/mobile toolchain.
-2. Install frontend dependencies: `npm ci`.
-3. Install API dependencies: `npm --prefix server ci`.
-4. Copy `server/.env.example` to `server/.env` and set the required values.
-5. Start the API: `npm --prefix server start`.
-6. Start the frontend in another terminal: `npm run dev`.
-7. Set `VITE_API_URL` in the root `.env.local` if the API is not available at the same origin.
+The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
 
-## Tests and build
+## Expanding the Oxlint configuration
 
-- Backend tests: `npm test`.
-- TypeScript check + frontend production build: `npm run build`.
-- Backend start: `npm --prefix server start`.
+If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
 
-## Deployment
+```json
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["react", "typescript", "oxc"],
+  "options": {
+    "typeAware": true
+  },
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/only-export-components": ["warn", { "allowConstantExport": true }]
+  }
+}
+```
 
-See `RENDER_DEPLOY.md`, `DEPLOY_GROWTH_OS.md`, and `server/SUPABASE_SETUP.sql`. Do not deploy with temporary `/tmp` storage for real customer data. Configure Supabase or a persistent disk first.
-
-## Security
-
-- Never commit `.env`, `.env.local`, `.env.production`, signing properties, or service-role keys.
-- Keep all AI, Meta, Razorpay, and Supabase secrets on the server.
-- The current app is a single-admin workspace; multi-tenant SaaS authorization is not yet implemented.
-- See `PHASE_1_AUDIT_AND_FIXES.md` for the audit, changes, test results, and remaining production work.
+See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
