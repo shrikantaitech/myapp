@@ -200,6 +200,11 @@ export function registerSocial(app, { getDb, save, log, id }) {
       };
       posts().push(post);
       save();
+      // Start rendering now (queued, one FFmpeg job at a time) so the video is usually ready before anyone plays it.
+      const renderStarted = Date.now();
+      renderReel(post.id, post.slides, post.voice, post.voiceSettings || {}, { visuals: post.visuals })
+        .then(() => log('reel_render_done', { postId: post.id, seconds: Math.round((Date.now() - renderStarted) / 1000) }))
+        .catch(error => log('reel_render_failed', { postId: post.id, error: String(error.message).slice(0, 300) }));
       log('revenue_reel_generated', { postId, audience: post.audience, service: post.offer, languageCode, creativeScore: post.creativeScore });
       res.status(201).json({ ok: true, post, mediaUrl, voiceConfigured: Boolean(env.SARVAM_API_KEY) });
     } catch (error) {
@@ -253,7 +258,19 @@ export function registerSocial(app, { getDb, save, log, id }) {
   app.get('/media/:id.mp4', async (req, res) => {
     const post = posts().find(p => p.id === req.params.id && p.slides);
     if (!post) return res.sendStatus(404);
-    res.sendFile(await renderReel(post.id, post.slides, post.voice, post.voiceSettings || {}, { visuals: post.visuals }));
+    const started = Date.now();
+    try {
+      const render = renderReel(post.id, post.slides, post.voice, post.voiceSettings || {}, { visuals: post.visuals });
+      // The host proxy cuts requests at ~100 s. The render keeps going in the background, so answer "retry" instead of hanging.
+      const waitMs = Number(process.env.REEL_MEDIA_WAIT_MS) || 80000;
+      const file = await Promise.race([render, new Promise(resolve => setTimeout(() => resolve(null), waitMs))]);
+      if (!file) { res.set('Retry-After', '20'); return res.status(503).type('text/plain').send('Reel is still rendering. Please retry in a minute.'); }
+      if (Date.now() - started > 5000) log('media_render_done', { postId: post.id, seconds: Math.round((Date.now() - started) / 1000) });
+      res.sendFile(file, err => { if (err && !res.headersSent) res.status(err.status || 500).end(); });
+    } catch (error) {
+      log('media_render_failed', { postId: post.id, error: String(error.message).slice(0, 300), seconds: Math.round((Date.now() - started) / 1000) });
+      res.status(500).type('text/plain').send(`Reel render failed: ${String(error.message).slice(0, 200)}`);
+    }
   });
 
   let trending = false;
