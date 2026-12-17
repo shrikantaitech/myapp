@@ -7,6 +7,8 @@ import path from 'path';
 import { buildAss, planTimeline, sceneRoles, PALETTE, XFADE, W, H } from './reelfx.js';
 
 // Run FFmpeg without buffering stdout/stderr in Node's heap.
+// NOTE: every input below gets `-threads 1` *before its -i*. That option is per-file: placed after the input (or only on the
+// encoder) the decoder still spawns one thread per CPU core, and a 512 MB host exposes many cores (6-input xfade: 158 MB vs 417 MB).
 function runFfmpeg(args, timeoutMs = 280000) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -226,7 +228,7 @@ async function renderBackground(role, index, seconds, stock, dir) {
   const dur = seconds.toFixed(3);
   if (stock) {
     // real footage: cover-crop, slow push-in, darkened with a brand-navy veil so captions always read
-    await runFfmpeg([...common, '-stream_loop', '-1', '-i', stock, '-t', dur, '-filter_complex',
+    await runFfmpeg([...common, '-threads', '1', '-stream_loop', '-1', '-i', stock, '-t', dur, '-filter_complex',
       `[0:v]fps=24,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,` +
       `zoompan=z='min(1.0+0.0007*on,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=24,` +
       `eq=brightness=-0.14:saturation=1.15:contrast=1.06,drawbox=x=0:y=0:w=iw:h=ih:color=0x0a1226@0.40:t=fill,setsar=1[v]`, '-map', '[v]', ...encode]);
@@ -299,7 +301,7 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
           chain += `${prev}[${i}:v]xfade=transition=${TRANSITION[roles[i]] || 'fade'}:duration=${XFADE}:offset=${(timeline[i].start - XFADE).toFixed(3)}${label}${i < clips.length - 1 ? ';' : ''}`;
           prev = label;
         }
-        await runFfmpeg([...light, ...clips.flatMap(c => ['-i', c]), '-filter_complex', chain, '-map', '[v]', '-t', total.toFixed(2),
+        await runFfmpeg([...light, ...clips.flatMap(c => ['-threads', '1', '-i', c]), '-filter_complex', chain, '-map', '[v]', '-t', total.toFixed(2),
           '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-threads', '1', '-pix_fmt', 'yuv420p', joined]);
       }
       for (const c of clips) fs.rmSync(c, { force: true });
@@ -315,7 +317,7 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
           const to = Math.min(end, from + CAPTION_CHUNK);
           const seg = path.join(dir, `seg-${i}-${n}.mp4`);
           const fade = i === timeline.length - 1 && end - to <= 1 / 48 ? `,fade=t=out:st=${(total - 0.4).toFixed(3)}:d=0.4` : '';
-          await runFfmpeg([...light, '-ss', from.toFixed(4), '-copyts', '-i', joined, '-t', (to - from).toFixed(4),
+          await runFfmpeg([...light, '-ss', from.toFixed(4), '-copyts', '-threads', '1', '-i', joined, '-t', (to - from).toFixed(4),
             '-vf', `ass=${ass.replace(/:/g, '\\:')}:fontsdir=${fontDir}${fade},setpts=PTS-STARTPTS`,
             '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-threads', '1', '-pix_fmt', 'yuv420p', seg]);
           segments.push(seg);
