@@ -1,15 +1,18 @@
-// Revenue-first vertical Reel renderer. Node/FFmpeg renderer is preserved.
+// Revenue-first vertical Reel renderer (Node + FFmpeg). Creative layer lives in reelfx.js.
 import { spawn } from 'child_process';
 import { createRequire } from 'module';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { buildAss, planTimeline, sceneRoles, PALETTE, XFADE, W, H } from './reelfx.js';
 
 // Run FFmpeg without buffering stdout/stderr in Node's heap.
 function runFfmpeg(args, timeoutMs = 280000) {
   return new Promise((resolve, reject) => {
-    const child = spawn(ffmpeg, args, { stdio: 'ignore' });
-    let settled = false;
+    const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let settled = false, tail = '';
+    // keep only the last few hundred characters of stderr so a failure is explainable without buffering output
+    child.stderr.on('data', chunk => { tail = (tail + chunk).slice(-700); });
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -27,7 +30,7 @@ function runFfmpeg(args, timeoutMs = 280000) {
       settled = true;
       clearTimeout(timer);
       if (code === 0) resolve();
-      else reject(new Error(`FFmpeg exited with code ${code}.`));
+      else reject(new Error(`FFmpeg exited with code ${code}. ${tail.trim()}`));
     });
   });
 }
@@ -38,7 +41,6 @@ catch { ffmpeg = process.env.FFMPEG_BINARY || 'ffmpeg'; }
 const fontDir = path.join(path.dirname(new URL(import.meta.url).pathname), 'fonts');
 const font = path.join(fontDir, 'NotoSansDevanagari-Regular.ttf');
 const QUERIES = ['AI automation for small business India', 'WhatsApp Business automation India', 'AI voice agents for business India', 'business lead generation automation India'];
-const COLORS = ['0x07152f', '0x102d52', '0x123b52', '0x17264c', '0x0c3040', '0x182c4a', '0x10243c'];
 const jobs = new Map();
 // A 512 MB Render instance must never run two FFmpeg encodes simultaneously.
 let renderQueue = Promise.resolve();
@@ -54,22 +56,52 @@ export async function trendingHeadlines() {
   return lists.flat();
 }
 
-const clean = s => String(s ?? '').replace(/[{}\\]/g, '').replace(/\r?\n/g, ' ').trim();
-const clock = sec => `0:${String(Math.floor(sec / 60)).padStart(2, '0')}:${(sec % 60).toFixed(2).padStart(5, '0')}`;
-const wavDuration = buffer => {
-  if (buffer.subarray(0, 4).toString() !== 'RIFF' || buffer.subarray(8, 12).toString() !== 'WAVE') return 0;
-  const sampleRate = buffer.readUInt32LE(24);
-  const channels = buffer.readUInt16LE(22);
-  const bits = buffer.readUInt16LE(34);
-  const dataAt = buffer.indexOf('data');
-  if (!sampleRate || !channels || !bits || dataAt < 0 || dataAt + 8 > buffer.length) return 0;
-  const bytes = Math.min(buffer.readUInt32LE(dataAt + 4), buffer.length - dataAt - 8);
-  return bytes / (sampleRate * channels * (bits / 8));
-};
 
-async function speak(script, settings = {}) {
-  const text = String(script || '').trim().slice(0, 2500);
-  if (!text) throw new Error('Add a voice-over script before rendering this Reel.');
+const RATE = 24000;
+const hash = value => [...String(value)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
+
+// ---------- WAV helpers ----------
+function parseWav(buffer) {
+  if (buffer.length < 44 || buffer.subarray(0, 4).toString() !== 'RIFF' || buffer.subarray(8, 12).toString() !== 'WAVE') throw new Error('Voice service returned audio that is not a WAV file.');
+  let pos = 12, fmt = null;
+  while (pos + 8 <= buffer.length) {
+    const id = buffer.subarray(pos, pos + 4).toString(), size = buffer.readUInt32LE(pos + 4);
+    if (id === 'fmt ') fmt = { channels: buffer.readUInt16LE(pos + 10), rate: buffer.readUInt32LE(pos + 12), bits: buffer.readUInt16LE(pos + 22) };
+    if (id === 'data') {
+      if (!fmt) throw new Error('Invalid WAV: data before fmt.');
+      const end = Math.min(buffer.length, pos + 8 + size);
+      const bytes = buffer.subarray(pos + 8, end - ((end - pos - 8) % 2));
+      return { ...fmt, samples: new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)) };
+    }
+    pos += 8 + size + (size % 2);
+  }
+  throw new Error('Invalid WAV: no data chunk.');
+}
+
+function wavFile(samples, rate) {
+  const data = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
+// Cut dead air at the head and tail of a spoken line so the Reel feels snappy.
+function trimSilence(samples, rate, threshold = 450) {
+  let a = 0, b = samples.length - 1;
+  while (a < b && Math.abs(samples[a]) < threshold) a++;
+  while (b > a && Math.abs(samples[b]) < threshold) b--;
+  if (b - a < rate * 0.2) return samples;
+  const from = Math.max(0, a - Math.round(rate * 0.04)), to = Math.min(samples.length, b + Math.round(rate * 0.14));
+  return samples.slice(from, to);
+}
+
+// ---------- voice ----------
+async function speak(text, settings = {}) {
+  const line = String(text || '').trim().slice(0, 2500);
+  if (!line) throw new Error('Add a voice-over script before rendering this Reel.');
+  if (process.env.REEL_MOCK_TTS === '1') return mockVoice(line);
   if (!process.env.SARVAM_API_KEY) {
     throw new Error('Sarvam voice is not configured. Add SARVAM_API_KEY in the Node Render service environment, then redeploy.');
   }
@@ -77,7 +109,7 @@ async function speak(script, settings = {}) {
   const speaker = String(settings.speaker || process.env.SARVAM_SPEAKER || 'shubh_enhi_ads').slice(0, 80);
   const pace = Math.min(1.35, Math.max(0.85, Number(settings.pace) || 1.08));
   const payload = {
-    text,
+    text: line,
     language_code: language,
     model: process.env.SARVAM_TTS_MODEL || 'bulbul:v4-flash',
     speaker,
@@ -85,7 +117,7 @@ async function speak(script, settings = {}) {
     pitch: Number.isFinite(Number(settings.pitch)) ? Math.min(0.5, Math.max(-0.5, Number(settings.pitch))) : 0,
     loudness: 1.2,
     temperature: Math.min(1, Math.max(0.01, Number(settings.temperature) || 0.78)),
-    speech_sample_rate: 24000,
+    speech_sample_rate: RATE,
     output_audio_codec: 'wav',
     enable_preprocessing: true
   };
@@ -101,19 +133,116 @@ async function speak(script, settings = {}) {
   return Buffer.from(encoded, 'base64');
 }
 
-const subtitles = (slides, times, cta = 'DM GROWTH') => {
-  const end = clock(times.at(-1));
-  return `[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Main,Noto Sans Devanagari,51,&H00FFFFFF,&H0000FFFF,&H00203040,&H99030D1B,-1,0,0,0,100,100,0,0,1,4,2,5,60,60,0,1\nStyle: Brand,Noto Sans Devanagari,23,&H00B7F2DF,&H0000FFFF,&H00102030,&H80030D1B,-1,0,0,0,100,100,1,0,1,2,1,8,47,47,57,1\nStyle: Footer,DejaVu Sans,19,&H00B7F2DF,&H0000FFFF,&H00102030,&H80030D1B,-1,0,0,0,100,100,1,0,1,2,1,2,47,47,61,1\nStyle: CTA,DejaVu Sans,32,&H000B1825,&H0000FFFF,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,1,2,1,2,47,47,73,1\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,${clock(0)},${end},Brand,,0,0,0,,SHRIKANTAI INNOVATIONS  •  AI GROWTH SOLUTIONS\nDialogue: 0,${clock(0)},${end},Footer,,0,0,0,,AI AUTOMATION  •  LEAD FLOW  •  BUSINESS GROWTH\n${slides.map((t, i) => `Dialogue: 1,${clock(times[i])},${clock(times[i + 1])},Main,,0,0,0,,${clean(t)}`).join('\n')}\nDialogue: 2,${clock(Math.max(0, times.at(-1) - 3.2))},${end},CTA,,0,0,0,,${clean(cta)}\n`;
-};
-
-function durationFor(buffer, lines) {
-  const wav = wavDuration(buffer);
-  if (wav > 0) return wav;
-  // Sarvam REST returns WAV; this fallback is conservative for unexpected PCM payloads.
-  return Math.max(5, lines.length * 2.6);
+// One call per scene gives exact scene timing (captions and visuals stay in sync) and lets every
+// line start fresh with good energy. Retries once because a single hiccup should not fail a Reel.
+async function speakScene(text, settings) {
+  let last;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { return await speak(text, settings); }
+    catch (error) { last = error; if (/not configured|add a voice/i.test(error.message)) throw error; await new Promise(r => setTimeout(r, 1500)); }
+  }
+  throw last;
 }
 
-export function renderReel(id, slides, voice, voiceSettings = {}) {
+// Offline stand-in used by tests and local previews (REEL_MOCK_TTS=1): a robotic hum, one burst per word.
+function mockVoice(text) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const out = [];
+  for (const [k, word] of words.entries()) {
+    const n = Math.round(RATE * Math.min(0.55, 0.05 + word.length * 0.045)), f0 = 110 + (hash(word) % 60);
+    for (let i = 0; i < n; i++) {
+      const env = Math.sin(Math.PI * i / n) ** 0.6;
+      out.push(Math.round(9000 * env * (Math.sin(2 * Math.PI * f0 * i / RATE) + 0.5 * Math.sin(2 * Math.PI * f0 * 2 * i / RATE + k))));
+    }
+    for (let i = 0; i < RATE * 0.05; i++) out.push(0);
+  }
+  return wavFile(Int16Array.from(out), RATE);
+}
+
+// ---------- sound design (synthesised, no assets needed) ----------
+function addWhoosh(mix, atSec, strength = 0.2) {
+  const n = Math.round(RATE * 0.6), start = Math.max(0, Math.round(atSec * RATE));
+  let low = 0, seed = 12345;
+  for (let i = 0; i < n && start + i < mix.length; i++) {
+    seed = (seed * 1103515245 + 12345) >>> 0;
+    const noise = (seed / 2 ** 31) - 1, x = i / n;
+    const cutoff = 0.04 + 0.5 * Math.sin(Math.PI * x) ** 2;
+    low += cutoff * (noise - low);
+    mix[start + i] += low * Math.sin(Math.PI * x) ** 1.5 * strength * 32767;
+  }
+}
+function addThud(mix, atSec, strength = 0.28) {
+  const n = Math.round(RATE * 0.32), start = Math.round(atSec * RATE);
+  for (let i = 0; i < n && start + i < mix.length; i++) {
+    const t = i / RATE;
+    mix[start + i] += Math.sin(2 * Math.PI * (95 - 55 * t / 0.32) * t) * Math.exp(-t * 13) * strength * 32767;
+  }
+}
+
+function assembleAudio(timeline, voices, total) {
+  const mix = new Float32Array(Math.ceil((total + 0.1) * RATE));
+  voices.forEach((pcm, i) => { const at = Math.round(timeline[i].voiceStart * RATE); for (let k = 0; k < pcm.length && at + k < mix.length; k++) mix[at + k] += pcm[k]; });
+  addThud(mix, 0.02);
+  timeline.slice(1).forEach(sc => addWhoosh(mix, sc.start - XFADE - 0.08));
+  const out = new Int16Array(mix.length);
+  for (let i = 0; i < mix.length; i++) out[i] = Math.max(-32000, Math.min(32000, Math.round(mix[i])));
+  return wavFile(out, RATE);
+}
+
+// ---------- optional real footage (Pexels) ----------
+async function stockClip(query, dir, index) {
+  const key = process.env.PEXELS_API_KEY;
+  const q = String(query || '').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (!key || !q) return null;
+  try {
+    const res = await fetch(`https://api.pexels.com/videos/search?query=${encodeURIComponent(q)}&orientation=portrait&size=medium&per_page=10`, { headers: { Authorization: key }, signal: AbortSignal.timeout(12000) });
+    if (!res.ok) return null;
+    const videos = ((await res.json()).videos || []).filter(v => v.duration >= 3 && Array.isArray(v.video_files));
+    if (!videos.length) return null;
+    const video = videos[(hash(q) + index) % videos.length];
+    const file = video.video_files.filter(v => v.file_type === 'video/mp4' && v.height >= v.width && v.width >= 480 && v.width <= 1100)
+      .sort((a, b) => Math.abs(a.width - 720) - Math.abs(b.width - 720))[0];
+    if (!file?.link) return null;
+    const media = await fetch(file.link, { signal: AbortSignal.timeout(45000) });
+    if (!media.ok) return null;
+    const bytes = Buffer.from(await media.arrayBuffer());
+    if (!bytes.length || bytes.length > 25 * 1024 * 1024) return null;
+    const target = path.join(dir, `stock-${index}.mp4`);
+    fs.writeFileSync(target, bytes);
+    return target;
+  } catch (error) {
+    console.warn(`Stock footage for "${q}" skipped: ${error.message}`);
+    return null;
+  }
+}
+
+// ---------- backgrounds ----------
+const hex0x = c => `0x${c.replace('#', '')}`;
+
+async function renderBackground(role, index, seconds, stock, dir) {
+  const out = path.join(dir, `bg-${index}.mp4`);
+  const common = ['-hide_banner', '-loglevel', 'error', '-filter_threads', '1', '-filter_complex_threads', '1'];
+  const encode = ['-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-threads', '1', '-pix_fmt', 'yuv420p', out];
+  const dur = seconds.toFixed(3);
+  if (stock) {
+    // real footage: cover-crop, slow push-in, darkened with a brand-navy veil so captions always read
+    await runFfmpeg([...common, '-stream_loop', '-1', '-i', stock, '-t', dur, '-filter_complex',
+      `[0:v]fps=24,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,` +
+      `zoompan=z='min(1.0+0.0007*on,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=24,` +
+      `eq=brightness=-0.14:saturation=1.15:contrast=1.06,drawbox=x=0:y=0:w=iw:h=ih:color=0x0a1226@0.40:t=fill,setsar=1[v]`, '-map', '[v]', ...encode]);
+    return out;
+  }
+  const [c0, c1, c2] = PALETTE[role] || PALETTE.hook;
+  const angle = 0.006 + (index % 3) * 0.002;
+  await runFfmpeg([...common, '-f', 'lavfi', '-i',
+    `gradients=s=${W}x${H}:r=24:d=${dur}:c0=${hex0x(c0)}:c1=${hex0x(c1)}:c2=${hex0x(c2)}:nb_colors=3:x0=${index % 2 ? W : 0}:y0=0:x1=${index % 2 ? 0 : W}:y1=${H}:speed=${angle}`,
+    '-vf', 'setsar=1', ...encode]);
+  return out;
+}
+
+const TRANSITION = { moment: 'slideleft', problem: 'zoomin', fix: 'circleopen', benefit: 'smoothup', cta: 'fade' };
+
+export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
   const lines = Array.isArray(voice) && voice.length === slides.length ? voice : slides;
   const out = path.join(os.tmpdir(), `reel-${id}.mp4`);
   if (fs.existsSync(out)) return Promise.resolve(out);
@@ -124,34 +253,60 @@ export function renderReel(id, slides, voice, voiceSettings = {}) {
     if (fs.existsSync(out)) return out;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shrikantai-reel-'));
     try {
-      const audio = await speak(lines.join('\n'), voiceSettings);
+      // 1. voice: one clean take per scene, dead air trimmed
+      const voices = [];
+      for (const line of lines) {
+        const wav = parseWav(await speakScene(line, voiceSettings));
+        if (wav.bits !== 16 || wav.channels !== 1 || wav.rate !== RATE) throw new Error(`Unexpected voice format (${wav.rate} Hz, ${wav.channels} ch, ${wav.bits}-bit); expected 24 kHz mono 16-bit.`);
+        voices.push(trimSilence(wav.samples, RATE));
+      }
+      // 2. timeline: scenes are exactly as long as their spoken line
+      const timeline = planTimeline(voices.map(v => v.length / RATE));
+      const total = timeline.at(-1).end;
+      if (total > 90) throw new Error('This Reel would be longer than 90 seconds. Shorten the voice-over.');
       const audioFile = path.join(dir, 'voice.wav');
-      fs.writeFileSync(audioFile, audio);
-      const total = durationFor(audio, lines) + 0.25;
-      const weights = lines.map(l => Math.max(10, String(l).length));
-      const sum = weights.reduce((a, b) => a + b, 0);
-      const durations = weights.map(w => total * w / sum);
-      const times = durations.reduce((t, d) => [...t, t.at(-1) + d], [0]);
+      fs.writeFileSync(audioFile, assembleAudio(timeline, voices, total));
+      // 3. captions + animated visuals (one ASS script)
+      const scenes = timeline.map((t, i) => ({ ...t, voice: lines[i] }));
       const ass = path.join(dir, 'captions.ass');
-      fs.writeFileSync(ass, subtitles(slides, times, voiceSettings.cta || 'DM GROWTH'), 'utf8');
-
-      // 720x1280/24fps substantially lowers FFmpeg frame and filter memory vs 1080x1920/30fps.
-      const inputs = durations.flatMap((d, i) => ['-f', 'lavfi', '-i', `color=c=${COLORS[i % COLORS.length]}:s=720x1280:r=24:d=${d.toFixed(3)}`]);
+      fs.writeFileSync(ass, buildAss({ slides, scenes, cta: voiceSettings.cta || 'DM GROWTH' }), 'utf8');
+      // 4. backgrounds: real footage when available, animated gradient otherwise
+      const roles = sceneRoles(slides.length);
+      const visuals = Array.isArray(opts.visuals) ? opts.visuals : [];
+      const clips = [];
+      for (let i = 0; i < slides.length; i++) {
+        const seconds = timeline[i].end - timeline[i].start + (i > 0 ? XFADE : 0);
+        const stock = await stockClip(visuals[i], dir, i);
+        try { clips.push(await renderBackground(roles[i], i, seconds, stock, dir)); }
+        catch (error) {
+          if (!stock) throw error;
+          console.warn(`Stock background ${i + 1} failed (${error.message}); using gradient.`);
+          clips.push(await renderBackground(roles[i], i, seconds, null, dir));
+        }
+        if (stock) fs.rmSync(stock, { force: true });
+      }
+      // 5. final pass: transitions, captions, audio
+      const inputs = clips.flatMap(c => ['-i', c]);
       inputs.push('-i', audioFile);
       const music = process.env.REEL_MUSIC_PATH && fs.existsSync(process.env.REEL_MUSIC_PATH) ? process.env.REEL_MUSIC_PATH : '';
       if (music) inputs.push('-stream_loop', '-1', '-i', music);
-      const sceneFilters = slides.map((_, i) => `[${i}:v]drawgrid=width=80:height=80:thickness=1:color=0x28506a@0.22,drawbox=x=39:y=79:w=642:h=7:color=0x42d6b4:t=fill,drawbox=x=55:y=393:w=610:h=480:color=0x123650@0.52:t=fill,drawbox=x=55:y=393:w=7:h=480:color=0x42d6b4@0.9:t=fill,drawbox=x=39:y=1100:w=642:h=127:color=0x102f49@0.94:t=fill,drawbox=x=39:y=1100:w=7:h=127:color=0x42d6b4:t=fill,zoompan=z='min(zoom+0.00025,1.025)':d=1:s=720x1280:fps=24[s${i}]`).join(';');
-      const videoLabels = slides.map((_, i) => `[s${i}]`).join('');
-      const videoGraph = `${sceneFilters};${videoLabels}concat=n=${slides.length}:v=1:a=0,ass=${ass.replace(/:/g, '\\:')}:fontsdir=${fontDir}[v]`;
-      const audioIndex = slides.length;
+      let chain = '', prev = '[0:v]';
+      for (let i = 1; i < clips.length; i++) {
+        const label = i === clips.length - 1 ? '[joined]' : `[x${i}]`;
+        chain += `${prev}[${i}:v]xfade=transition=${TRANSITION[roles[i]] || 'fade'}:duration=${XFADE}:offset=${(timeline[i].start - XFADE).toFixed(3)}${label};`;
+        prev = label;
+      }
+      if (clips.length === 1) { chain = '[0:v]null[joined];'; }
+      const videoGraph = `${chain}[joined]ass=${ass.replace(/:/g, '\\:')}:fontsdir=${fontDir},fade=t=out:st=${(total - 0.4).toFixed(2)}:d=0.4[v]`;
+      const ai = clips.length;
       const audioGraph = music
-        ? `;[${audioIndex}:a]volume=1.18[voice];[${audioIndex + 1}:a]volume=0.075,afade=t=in:st=0:d=0.8[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.96[a]`
-        : `;[${audioIndex}:a]volume=1.15,alimiter=limit=0.96[a]`;
+        ? `;[${ai}:a]volume=1.1[voice];[${ai + 1}:a]volume=0.075,afade=t=in:st=0:d=0.8[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.96[a]`
+        : `;[${ai}:a]alimiter=limit=0.96[a]`;
       const tmp = path.join(dir, 'out.mp4');
       await runFfmpeg([
         '-hide_banner', '-loglevel', 'error', '-filter_threads', '1', '-filter_complex_threads', '1',
         ...inputs, '-filter_complex', `${videoGraph}${audioGraph}`, '-map', '[v]', '-map', '[a]',
-        '-t', total.toFixed(2), '-r', '24', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23',
+        '-t', total.toFixed(2), '-r', '24', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22',
         '-threads', '1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
         '-movflags', '+faststart', tmp
       ]);
