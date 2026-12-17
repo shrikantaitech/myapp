@@ -145,12 +145,12 @@ function captionEvents(script, timed, sceneEnd) {
 // slow drifting light blobs: gives every background depth and motion even without footage
 function ambient(script, role, a, b, index) {
   const [, c1, c2] = PALETTE[role] || PALETTE.hook;
-  for (let k = 0; k < 4; k++) {
+  for (let k = 0; k < 3; k++) {
     const seed = index * 17 + k * 5;
     const r = 130 + rnd(seed + 1) * 120;
     const x0 = rnd(seed + 2) * W, y0 = 120 + rnd(seed + 3) * (H - 360);
     const x1 = x0 + (rnd(seed + 4) - 0.5) * 360, y1 = y0 + (rnd(seed + 5) - 0.5) * 360;
-    script.shape(0, a, b, circlePath(r), { move: [x0, y0, x1, y1, 0, ms(b - a)], fill: k % 2 ? c2 : '#FFFFFF', fillA: k % 2 ? 0.20 : 0.07, blur: 38 });
+    script.shape(0, a, b, circlePath(r), { move: [x0, y0, x1, y1, 0, ms(b - a)], fill: k % 2 ? c2 : '#FFFFFF', fillA: k % 2 ? 0.20 : 0.07, blur: 24 });
   }
   void c1;
 }

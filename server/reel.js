@@ -262,6 +262,9 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
       }
       // 2. timeline: scenes are exactly as long as their spoken line
       const timeline = planTimeline(voices.map(v => v.length / RATE));
+      // snap scene boundaries to whole frames so per-scene encodes below join without drift
+      const frame = x => Math.round(x * 24) / 24;
+      timeline.forEach((t, i) => { t.start = i === 0 ? 0 : timeline[i - 1].end; t.end = frame(t.end); });
       const total = timeline.at(-1).end;
       if (total > 90) throw new Error('This Reel would be longer than 90 seconds. Shorten the voice-over.');
       const audioFile = path.join(dir, 'voice.wav');
@@ -285,30 +288,47 @@ export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
         }
         if (stock) fs.rmSync(stock, { force: true });
       }
-      // 5. final pass: transitions, captions, audio
-      const inputs = clips.flatMap(c => ['-i', c]);
-      inputs.push('-i', audioFile);
+      // 5a. join the backgrounds with transitions (no captions yet, so this pass stays light on memory)
+      const light = ['-hide_banner', '-loglevel', 'error', '-filter_threads', '1', '-filter_complex_threads', '1'];
+      const joined = path.join(dir, 'joined.mp4');
+      if (clips.length === 1) fs.copyFileSync(clips[0], joined);
+      else {
+        let chain = '', prev = '[0:v]';
+        for (let i = 1; i < clips.length; i++) {
+          const label = i === clips.length - 1 ? '[v]' : `[x${i}]`;
+          chain += `${prev}[${i}:v]xfade=transition=${TRANSITION[roles[i]] || 'fade'}:duration=${XFADE}:offset=${(timeline[i].start - XFADE).toFixed(3)}${label}${i < clips.length - 1 ? ';' : ''}`;
+          prev = label;
+        }
+        await runFfmpeg([...light, ...clips.flatMap(c => ['-i', c]), '-filter_complex', chain, '-map', '[v]', '-t', total.toFixed(2),
+          '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-threads', '1', '-pix_fmt', 'yuv420p', joined]);
+      }
+      for (const c of clips) fs.rmSync(c, { force: true });
+      // 5b. burn captions + visuals one scene at a time. libass keeps a large bitmap cache for the whole
+      // process; a separate short process per scene keeps peak memory well under a 512 MB instance.
+      const segments = [];
+      for (let i = 0; i < timeline.length; i++) {
+        const { start, end } = timeline[i];
+        const seg = path.join(dir, `seg-${i}.mp4`);
+        const fade = i === timeline.length - 1 ? `,fade=t=out:st=${(total - 0.4).toFixed(3)}:d=0.4` : '';
+        await runFfmpeg([...light, '-ss', start.toFixed(4), '-copyts', '-i', joined, '-t', (end - start).toFixed(4),
+          '-vf', `ass=${ass.replace(/:/g, '\\:')}:fontsdir=${fontDir}${fade},setpts=PTS-STARTPTS`,
+          '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-threads', '1', '-pix_fmt', 'yuv420p', seg]);
+        segments.push(seg);
+      }
+      fs.rmSync(joined, { force: true });
+      const list = path.join(dir, 'segments.txt');
+      fs.writeFileSync(list, segments.map(sg => `file '${sg.replace(/'/g, "'\\''")}'`).join('\n'));
+      // 5c. stitch scenes (stream copy) and mix audio
+      const inputs = ['-f', 'concat', '-safe', '0', '-i', list, '-i', audioFile];
       const music = process.env.REEL_MUSIC_PATH && fs.existsSync(process.env.REEL_MUSIC_PATH) ? process.env.REEL_MUSIC_PATH : '';
       if (music) inputs.push('-stream_loop', '-1', '-i', music);
-      let chain = '', prev = '[0:v]';
-      for (let i = 1; i < clips.length; i++) {
-        const label = i === clips.length - 1 ? '[joined]' : `[x${i}]`;
-        chain += `${prev}[${i}:v]xfade=transition=${TRANSITION[roles[i]] || 'fade'}:duration=${XFADE}:offset=${(timeline[i].start - XFADE).toFixed(3)}${label};`;
-        prev = label;
-      }
-      if (clips.length === 1) { chain = '[0:v]null[joined];'; }
-      const videoGraph = `${chain}[joined]ass=${ass.replace(/:/g, '\\:')}:fontsdir=${fontDir},fade=t=out:st=${(total - 0.4).toFixed(2)}:d=0.4[v]`;
-      const ai = clips.length;
       const audioGraph = music
-        ? `;[${ai}:a]volume=1.1[voice];[${ai + 1}:a]volume=0.075,afade=t=in:st=0:d=0.8[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.96[a]`
-        : `;[${ai}:a]alimiter=limit=0.96[a]`;
+        ? `[1:a]volume=1.1[voice];[2:a]volume=0.075,afade=t=in:st=0:d=0.8[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.96[a]`
+        : `[1:a]alimiter=limit=0.96[a]`;
       const tmp = path.join(dir, 'out.mp4');
       await runFfmpeg([
-        '-hide_banner', '-loglevel', 'error', '-filter_threads', '1', '-filter_complex_threads', '1',
-        ...inputs, '-filter_complex', `${videoGraph}${audioGraph}`, '-map', '[v]', '-map', '[a]',
-        '-t', total.toFixed(2), '-r', '24', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22',
-        '-threads', '1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
-        '-movflags', '+faststart', tmp
+        ...light, ...inputs, '-filter_complex', audioGraph, '-map', '0:v', '-map', '[a]',
+        '-t', total.toFixed(2), '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp
       ]);
       fs.copyFileSync(tmp, out);
       return out;

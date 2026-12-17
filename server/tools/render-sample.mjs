@@ -12,4 +12,4 @@ const visuals = ['small shop owner phone', 'person typing laptop', 'stressed off
 const started = Date.now();
 const file = await renderReel(`sample-${Date.now()}`, slides, voice, { languageCode: `${lang}-IN`, cta: 'DM GROWTH' }, { visuals });
 fs.copyFileSync(file, outFile);
-console.log(`Rendered ${outFile} in ${((Date.now() - started) / 1000).toFixed(1)}s (${(fs.statSync(outFile).size / 1e6).toFixed(2)} MB)`);
+console.log(`node maxRSS ${(process.resourceUsage().maxRSS / 1024).toFixed(0)} MB;`, `Rendered ${outFile} in ${((Date.now() - started) / 1000).toFixed(1)}s (${(fs.statSync(outFile).size / 1e6).toFixed(2)} MB)`);
