@@ -14,6 +14,61 @@ const local = (iso: string) => {
 const emptyMetrics: SocialMetrics = { reels: 0, profileVisits: 0, dms: 0, qualifiedEnquiries: 0, demosBooked: 0, clientsWon: 0, revenue: 0, attributionMode: 'manual' };
 const money = (n: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(n || 0);
 
+type ReelFilter = 'all' | 'draft' | 'approved' | 'published' | 'failed';
+const REEL_FILTERS: { id: ReelFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'draft', label: 'Draft' },
+  { id: 'approved', label: 'Approved · Not published' },
+  { id: 'published', label: 'Published' },
+  { id: 'failed', label: 'Failed' }
+];
+const STATUS_LABEL: Record<string, string> = {
+  draft: 'Draft', approved: 'Approved · Not published yet', publishing: 'Publishing…', published: 'Published ✓', failed: 'Failed'
+};
+const niceWhen = (iso?: string) => {
+  const ms = Date.parse(iso || '');
+  return Number.isNaN(ms) ? '' : new Date(ms).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+};
+const reelMatches = (p: SocialPost, filter: ReelFilter, q: string) =>
+  (filter === 'all' || p.status === filter) &&
+  (!q.trim() || `${p.hook || ''} ${p.audience || ''} ${p.area || ''} ${p.caption || ''}`.toLowerCase().includes(q.trim().toLowerCase()));
+
+const REEL_CSS = `
+.reelFilterBar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-top:14px}
+.reelFilterChips{display:flex;flex-wrap:wrap;gap:8px}
+.reelChip{--c:#64748b;display:inline-flex;align-items:center;gap:8px;min-height:38px;padding:6px 14px;border-radius:999px;border:1px solid color-mix(in srgb,var(--c) 45%,transparent);background:color-mix(in srgb,var(--c) 8%,transparent);color:inherit;font-weight:600;font-size:.86rem;cursor:pointer}
+.reelChip .dot{width:9px;height:9px;border-radius:50%;background:var(--c)}
+.reelChip b{padding:1px 8px;border-radius:999px;background:color-mix(in srgb,var(--c) 22%,transparent);font-size:.76rem}
+.reelChip.on{background:var(--c);border-color:var(--c);color:#fff}
+.reelChip.on .dot{background:#fff}.reelChip.on b{background:rgba(255,255,255,.25)}
+.reelChip.draft{--c:#f59e0b}.reelChip.approved{--c:#3b82f6}.reelChip.published{--c:#22c55e}.reelChip.failed{--c:#ef4444}
+.reelSearch{min-width:220px;flex:1 1 220px;max-width:340px;min-height:38px;padding:6px 12px;border-radius:10px}
+.reelBadge{--c:#64748b;display:inline-flex;flex-direction:column;align-items:flex-end;gap:2px;white-space:nowrap;padding:5px 12px;border-radius:12px;font-size:.78rem;font-weight:700;background:color-mix(in srgb,var(--c) 16%,transparent);color:var(--c);border:1px solid color-mix(in srgb,var(--c) 40%,transparent)}
+.reelBadge small{font-weight:600;opacity:.9;color:inherit!important}
+.reelBadge.draft{--c:#f59e0b}.reelBadge.approved,.reelBadge.publishing{--c:#3b82f6}.reelBadge.published{--c:#22c55e}.reelBadge.failed{--c:#ef4444}
+.reelCard{border-left:5px solid #64748b}
+.reelCard.reel-draft{border-left-color:#f59e0b}.reelCard.reel-approved,.reelCard.reel-publishing{border-left-color:#3b82f6}
+.reelCard.reel-published{border-left-color:#22c55e}.reelCard.reel-failed{border-left-color:#ef4444}
+`;
+
+function ReelFilterBar({ posts, filter, setFilter, query, setQuery }: {
+  posts: SocialPost[]; filter: ReelFilter; setFilter: (f: ReelFilter) => void; query: string; setQuery: (q: string) => void;
+}) {
+  return (
+    <div className="reelFilterBar">
+      <style>{REEL_CSS}</style>
+      <div className="reelFilterChips">
+        {REEL_FILTERS.map(f => (
+          <button key={f.id} type="button" className={`reelChip ${f.id}${filter === f.id ? ' on' : ''}`} onClick={() => setFilter(f.id)}>
+            <span className="dot" />{f.label}<b>{f.id === 'all' ? posts.length : posts.filter(p => p.status === f.id).length}</b>
+          </button>
+        ))}
+      </div>
+      <input className="reelSearch" type="search" placeholder="Search reels by hook, audience or caption…" value={query} onChange={e => setQuery(e.target.value)} />
+    </div>
+  );
+}
+
 const COPY_BTN = ({ label, text }: { label: string; text: string }) => {
   const [copied, setCopied] = useState(false);
   return (
@@ -59,7 +114,8 @@ function ReelCard({
   });
 
   return (
-    <section className="panel">
+    <section className={`panel reelCard reel-${post.status}`}>
+      <style>{REEL_CSS}</style>
       <div className="panelHead">
         <div>
           <h3>{post.hook}</h3>
@@ -69,7 +125,11 @@ function ReelCard({
             {post.creativeScore ? ` · Readiness ${post.creativeScore}/100` : ''}
           </p>
         </div>
-        <span className={`status ${post.status === 'published' || post.status === 'approved' ? 'won' : post.status === 'failed' ? 'lost' : ''}`}>{post.status}</span>
+        <span className={`reelBadge ${post.status}`}>
+          {STATUS_LABEL[post.status] || post.status}
+          {post.status === 'approved' && niceWhen(post.scheduledAt) && <small>Goes live {niceWhen(post.scheduledAt)}</small>}
+          {post.status === 'draft' && <small>Not approved yet</small>}
+        </span>
       </div>
 
       {post.error && <div className="alert error" style={{ marginTop: 10 }}>{post.error}</div>}
@@ -190,8 +250,9 @@ function ReelCard({
               <label>Scheduled publish time<input type="datetime-local" value={when} onChange={e => setWhen(e.target.value)} /></label>
             </div>
             <div className="inlineActions">
-              <button className="secondary" onClick={() => save(false)}>Save Draft</button>
-              <button className="primary" onClick={() => save(true)}>Approve & Schedule</button>
+              {post.status === 'approved' && <span className="status won">Approved ✓ Scheduled</span>}
+              <button className="secondary" onClick={() => save(false)}>{post.status === 'approved' ? 'Move back to Draft' : 'Save Draft'}</button>
+              <button className="primary" onClick={() => save(true)}>{post.status === 'approved' ? 'Update Schedule' : 'Approve & Schedule'}</button>
               {onDeleted && (
                 <button className="dangerText" onClick={() => { if (window.confirm('Delete this draft Reel?')) run(async () => { await deleteSocialPost(post.id); onDeleted(); }); }}>
                   Delete
@@ -235,7 +296,8 @@ export default function Social({
   const [data, setData] = useState<{ connected: boolean; posts: SocialPost[]; metrics: SocialMetrics } | null>(null);
   const [config, setConfig] = useState<SocialConfig | null>(null);
   const [studioTab, setStudioTab] = useState<'revenue' | 'python' | 'avatar'>('revenue');
-  const [calendarFilter, setCalendarFilter] = useState<'all' | 'draft' | 'approved' | 'published' | 'failed'>('all');
+  const [calendarFilter, setCalendarFilter] = useState<ReelFilter>('all');
+  const [reelQuery, setReelQuery] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -318,7 +380,7 @@ export default function Social({
 
   const metrics = data?.metrics || emptyMetrics;
   const posts = data?.posts || [];
-  const filteredPosts = calendarFilter === 'all' ? posts : posts.filter(p => p.status === calendarFilter);
+  const filteredPosts = posts.filter(p => reelMatches(p, calendarFilter, reelQuery));
 
   if (mode === 'calendar') {
     return <>
@@ -340,13 +402,7 @@ export default function Social({
           </div>
         </div>
 
-        <div className="subTabs" style={{ marginTop: 14 }}>
-          {(['all', 'draft', 'approved', 'published', 'failed'] as const).map(f => (
-            <button key={f} className={calendarFilter === f ? 'active' : ''} onClick={() => setCalendarFilter(f)}>
-              {f === 'all' ? `All (${posts.length})` : `${f[0].toUpperCase() + f.slice(1)} (${posts.filter(p => p.status === f).length})`}
-            </button>
-          ))}
-        </div>
+        <ReelFilterBar posts={posts} filter={calendarFilter} setFilter={setCalendarFilter} query={reelQuery} setQuery={setReelQuery} />
       </section>
 
       {filteredPosts.length ? filteredPosts.slice().reverse().map(p => (
@@ -495,10 +551,13 @@ export default function Social({
           <p className="muted">Logged funnel summary: {metrics.dms} DMs · {metrics.qualifiedEnquiries} qualified · {metrics.demosBooked} demos · {money(metrics.revenue)} revenue.</p>
         </div>
       </div>
+      <ReelFilterBar posts={posts} filter={calendarFilter} setFilter={setCalendarFilter} query={reelQuery} setQuery={setReelQuery} />
     </section>
 
-    {posts.slice().reverse().slice(0, 12).map(p => (
+    {filteredPosts.length ? filteredPosts.slice().reverse().slice(0, 30).map(p => (
       <ReelCard key={p.id} post={p} config={config} run={run} onDeleted={() => setNotice('Draft removed.')} />
-    ))}
+    )) : (
+      <section className="panel"><div className="empty"><b>No reels in this filter</b><p>Try another status or clear the search box.</p></div></section>
+    )}
   </>;
 }
