@@ -16,6 +16,7 @@ import { registerCofounder } from './cofounder.js';
 import { verifyBusiness, qualify } from './verify.js';
 import { aiConfigured } from './llm.js';
 import { serpBusinesses } from './serp.js';
+import { registerVoice } from './voice.js';
 
 const {
   JWT_SECRET: RAW_JWT_SECRET, ADMIN_USER: RAW_ADMIN_USER, ADMIN_HASH: RAW_ADMIN_HASH,
@@ -172,6 +173,7 @@ const auth = (req, res, next) => {
   } catch { res.status(401).json({ error: 'Session expired. Please sign in again.' }); }
 };
 app.use('/api', auth);
+registerVoice(app);
 
 app.get('/api/bootstrap', (_req, res) => {
   res.json({ company: COMPANY_NAME, city: COMPANY_CITY, services, model: 'Free public-data engine', counts: {

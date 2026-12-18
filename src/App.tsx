@@ -25,8 +25,9 @@ import SalesIntelligence from './SalesIntelligence';
 import CoFounder from './CoFounder';
 import PublicGrowth from './PublicGrowth';
 import ErrorBoundary from './ErrorBoundary';
+import VoiceAgent from './VoiceAgent';
 
-type Tab = 'dashboard' | 'cofounder' | 'strategy' | 'studio' | 'calendar' | 'performance' | 'leads' | 'revenue' | 'revenueos' | 'advisor' | 'more';
+type Tab = 'dashboard' | 'voice' | 'cofounder' | 'strategy' | 'studio' | 'calendar' | 'performance' | 'leads' | 'revenue' | 'revenueos' | 'advisor' | 'more';
 type LeadSubTab = 'crm' | 'discover' | 'outreach' | 'sales_ai' | 'proposals' | 'followups' | 'autopilot';
 
 type Bootstrap = {
@@ -41,6 +42,7 @@ const statusLabels: Record<LeadStatus, string> = { new: 'New', qualified: 'Quali
 
 const NAV: { id: Tab; icon: string; label: string }[] = [
   { id: 'dashboard', icon: 'overview', label: 'Growth Dashboard' },
+  { id: 'voice', icon: 'phone', label: 'Voice AI Calling' },
   { id: 'cofounder', icon: 'spark', label: 'AI Co-Founder' },
   { id: 'strategy', icon: 'compass', label: 'AI Content Strategy' },
   { id: 'studio', icon: 'video', label: 'Reel Studio' },
@@ -55,6 +57,7 @@ const NAV: { id: Tab; icon: string; label: string }[] = [
 function NavIcon({ name }: { name: string }) {
   const paths: Record<string, ReactNode> = {
     overview: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
+    phone: <><path d="M5 3h4l2 5-2.5 1.8a15 15 0 0 0 5.7 5.7L16 13l5 2v4c0 1.1-.9 2-2 2C10 21 3 14 3 5c0-1.1.9-2 2-2Z" /></>,
     compass: <><circle cx="12" cy="12" r="9" /><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" /></>,
     video: <><rect x="2" y="5" width="14" height="14" rx="2" /><path d="m16 10 6-3v10l-6-3Z" /></>,
     calendar: <><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></>,
@@ -650,6 +653,8 @@ function FounderWorkspace() {
               </button>
             </section>
           </>}
+
+          {tab === 'voice' && <VoiceAgent />}
 
           {tab === 'strategy' && (
             <StrategyWorkspace onSendToStudio={(preset) => {
