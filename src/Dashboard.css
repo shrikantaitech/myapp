@@ -460,3 +460,29 @@ body:has(.crashFull) { background: #07090e; }
   font-weight: 700;
   backdrop-filter: blur(12px);
 }
+
+/* ---------- AI Co-Founder tab ---------- */
+.shell .cfWrap { display: grid; gap: 14px; }
+.shell .cfHeadline { font-size: 1.05rem; font-weight: 700; color: #bfdbfe; margin-bottom: 8px; }
+.shell .cfActions { margin: 0; padding-left: 20px; display: grid; gap: 8px; color: #cbd5e1; line-height: 1.5; }
+.shell .cfPipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.shell .cfToggle { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.shell .cfToggle input { margin-top: 3px; flex: none; }
+.shell .cfToggle span { display: grid; gap: 2px; }
+.shell .cfRow { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+.shell .cfWarn { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a; font-size: 0.86rem; }
+.shell .cfWarn code, .shell .cfWrap code { color: #93c5fd; font-size: 0.82rem; }
+.shell .cfBox { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px 14px; border-radius: 12px; background: rgba(0, 0, 0, 0.28); border: 1px solid var(--line); color: #dbe4f3; font-size: 0.88rem; line-height: 1.55; margin: 8px 0; }
+.shell .cfSub { margin: 14px 0 6px; font-size: 0.9rem; color: #cbd5e1; }
+.shell .cfDm { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.shell .cfDm > div { display: grid; min-width: 0; }
+.shell .cfDraft { border-bottom: 1px solid var(--line); }
+.shell .cfDraftHead { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; padding: 12px 0; background: none; border: 0; color: var(--text); text-align: left; }
+.shell .cfDraftHead > span:first-child { display: grid; min-width: 0; }
+.shell .cfDraftHead small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell .cfDraftBody { padding-bottom: 12px; }
+.shell .cfRun { display: flex; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 0.85rem; color: #aab6cb; flex-wrap: wrap; }
+@media (max-width: 860px) {
+  .shell .cfPipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .shell .cfRow { grid-template-columns: 1fr; }
+}

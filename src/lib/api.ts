@@ -221,3 +221,22 @@ export const getOsStatus = () => call<OsStatus>('/api/revenue-os/status');
 export const getTodayReport = () => call<{ report: DailyReport }>('/api/revenue-os/today');
 export const getReports = () => call<{ reports: DailyReport[] }>('/api/revenue-os/reports');
 export const generateReport = () => call<{ report: DailyReport }>('/api/revenue-os/report', { method: 'POST', body: {} });
+
+export type CofounderBrief = {
+  date: string; headline: string; actions: string[];
+  pipeline: { id: string; name: string; leads: number; contacted: number; value: number }[];
+  emails: { queued: number; sentToday: number; left: number; auto: boolean; resendConfigured: boolean };
+  whatsappReady: number; followupsDue: number; hot: number;
+  instagram: { product: string; reel: string; keyword: string; caption: string };
+  dmReplies: { product: string; keyword: string; reply: string }[];
+};
+export type CofounderState = {
+  settings: { enabled: boolean; runAt: string; autoEmail: boolean; dailyEmailLimit: number; lastRunAt: string };
+  runs: { id: string; at: string; trigger: string; sent: number; failed: number; drafted: number; mode: string; errors: string[] }[];
+  running: boolean; brief: CofounderBrief; resendConfigured: boolean; ownerEmailConfigured: boolean;
+  drafts: { leadId: string; leadName: string; email: string; step: string; product: string; subject: string; text: string }[];
+};
+export const getCofounder = () => call<CofounderState>('/api/cofounder');
+export const saveCofounder = (s: Partial<CofounderState['settings']>) => call<{ ok: boolean }>('/api/cofounder/settings', { method: 'PUT', body: s });
+export const runCofounder = () => call<{ run: CofounderState['runs'][0]; brief: CofounderBrief }>('/api/cofounder/run', { body: {} });
+export const stopCofounderLead = (id: string) => call<{ ok: boolean }>(`/api/cofounder/leads/${id}/stop`, { body: {} });

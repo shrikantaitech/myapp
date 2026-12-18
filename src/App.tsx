@@ -22,10 +22,11 @@ import RevenueAttribution from './RevenueAttribution';
 import RevenueOS from './RevenueOS';
 import Outreach from './Outreach';
 import SalesIntelligence from './SalesIntelligence';
+import CoFounder from './CoFounder';
 import PublicGrowth from './PublicGrowth';
 import ErrorBoundary from './ErrorBoundary';
 
-type Tab = 'dashboard' | 'strategy' | 'studio' | 'calendar' | 'performance' | 'leads' | 'revenue' | 'revenueos' | 'advisor' | 'more';
+type Tab = 'dashboard' | 'cofounder' | 'strategy' | 'studio' | 'calendar' | 'performance' | 'leads' | 'revenue' | 'revenueos' | 'advisor' | 'more';
 type LeadSubTab = 'crm' | 'discover' | 'outreach' | 'sales_ai' | 'proposals' | 'followups' | 'autopilot';
 
 type Bootstrap = {
@@ -40,6 +41,7 @@ const statusLabels: Record<LeadStatus, string> = { new: 'New', qualified: 'Quali
 
 const NAV: { id: Tab; icon: string; label: string }[] = [
   { id: 'dashboard', icon: 'overview', label: 'Growth Dashboard' },
+  { id: 'cofounder', icon: 'spark', label: 'AI Co-Founder' },
   { id: 'strategy', icon: 'compass', label: 'AI Content Strategy' },
   { id: 'studio', icon: 'video', label: 'Reel Studio' },
   { id: 'calendar', icon: 'calendar', label: 'Content Calendar' },
@@ -656,6 +658,8 @@ function FounderWorkspace() {
             }} />
           )}
 
+          {tab === 'cofounder' && <CoFounder />}
+
           {tab === 'studio' && <Social mode="studio" preset={studioPreset} />}
           {tab === 'calendar' && <Social mode="calendar" />}
           {tab === 'performance' && <PerformanceAnalytics />}
@@ -851,7 +855,7 @@ function FounderWorkspace() {
       <nav className="mobileNav" aria-label="Mobile navigation">
         {([
           { id: 'dashboard', icon: 'overview', label: 'Dashboard' },
-          { id: 'strategy', icon: 'compass', label: 'Strategy' },
+          { id: 'cofounder', icon: 'spark', label: 'Co-Founder' },
           { id: 'studio', icon: 'video', label: 'Studio' },
           { id: 'leads', icon: 'users', label: 'Leads' },
           { id: 'more', icon: 'more', label: 'More' }
