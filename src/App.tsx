@@ -11,6 +11,7 @@ import type {
 } from './lib/api';
 import './App.css';
 import './LoginGlass.css';
+import './Dashboard.css';
 import dashboardStudioImg from './assets/images/dashboard_studio_visual_1797572123922.jpg';
 import Priority from './Priority';
 import Growth from './Growth';
@@ -22,6 +23,7 @@ import RevenueOS from './RevenueOS';
 import Outreach from './Outreach';
 import SalesIntelligence from './SalesIntelligence';
 import PublicGrowth from './PublicGrowth';
+import ErrorBoundary from './ErrorBoundary';
 
 type Tab = 'dashboard' | 'strategy' | 'studio' | 'calendar' | 'performance' | 'leads' | 'revenue' | 'revenueos' | 'advisor' | 'more';
 type LeadSubTab = 'crm' | 'discover' | 'outreach' | 'sales_ai' | 'proposals' | 'followups' | 'autopilot';
@@ -63,11 +65,42 @@ function NavIcon({ name }: { name: string }) {
   return <svg viewBox="0 0 24 24" aria-hidden="true">{paths[name] || paths.overview}</svg>;
 }
 
+const isPublicPath = (p: string) => p === '/start' || p === '/plans';
+
 export default function App() {
-  if (typeof window !== 'undefined' && (window.location.pathname === '/start' || window.location.pathname === '/plans')) {
-    return <PublicGrowth />;
+  const [path, setPath] = useState(() => (typeof window !== 'undefined' ? window.location.pathname : '/'));
+  const [inApp, setInApp] = useState(false);
+
+  useEffect(() => {
+    const onPop = () => setPath(window.location.pathname);
+    // In the Android app there is no server page at /start, so a normal link opens a blank
+    // screen. Open the public page inside the app instead of navigating away.
+    const onClick = (e: MouseEvent) => {
+      const a = (e.target as HTMLElement | null)?.closest?.('a');
+      if (!a || e.defaultPrevented || e.metaKey || e.ctrlKey) return;
+      let u: URL;
+      try { u = new URL(a.href, window.location.href); } catch { return; }
+      if (u.origin !== window.location.origin || !isPublicPath(u.pathname)) return;
+      e.preventDefault();
+      window.history.pushState({}, '', u.pathname);
+      setInApp(true); setPath(u.pathname);
+    };
+    window.addEventListener('popstate', onPop);
+    document.addEventListener('click', onClick);
+    return () => { window.removeEventListener('popstate', onPop); document.removeEventListener('click', onClick); };
+  }, []);
+
+  const goHome = () => { window.history.pushState({}, '', '/'); setInApp(false); setPath('/'); };
+
+  if (isPublicPath(path)) {
+    return (
+      <ErrorBoundary fullScreen onHome={goHome}>
+        {inApp && <button type="button" className="publicBackBtn" onClick={goHome}>← Back to app</button>}
+        <PublicGrowth />
+      </ErrorBoundary>
+    );
   }
-  return <FounderWorkspace />;
+  return <ErrorBoundary fullScreen><FounderWorkspace /></ErrorBoundary>;
 }
 
 function FounderWorkspace() {
@@ -495,6 +528,7 @@ function FounderWorkspace() {
         </header>
 
         <main className="main">
+          <ErrorBoundary resetKey={`${tab}:${leadTab}`} onHome={() => setTab('dashboard')}>
           {error && <div className="alert error">{error}<button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
           {notice && <div className="alert success">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notice">×</button></div>}
 
@@ -810,6 +844,7 @@ function FounderWorkspace() {
               </div>
             </section>
           )}
+        </ErrorBoundary>
         </main>
       </div>
 
