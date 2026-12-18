@@ -8,6 +8,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { Resvg } from '@resvg/resvg-js';
+import * as fontkitNs from 'fontkit';
+const fontkit = fontkitNs.default || fontkitNs;
 
 const run = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -149,6 +151,94 @@ const xmlEsc = s => String(s ?? '')
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;');
 
+// --- Correct Devanagari/Latin text shaping ------------------------------------------------
+// resvg's built-in <text> layout (rustybuzz) mis-shapes Devanagari: matras and conjuncts get
+// dropped or duplicated (e.g. "हाताने" -> "हत्तमे"), independent of font-family/fontDirs setup.
+// Fix: shape text ourselves with fontkit (full Indic shaping engine, pure JS, no native build —
+// safe on a Render free Node instance) and bake the already-shaped glyphs into SVG <path>
+// elements. resvg only has to composite paths/shapes, which it does correctly.
+const DEVA_SCRIPT_RE = code => (code >= 0x0900 && code <= 0x097F) || (code >= 0xA8E0 && code <= 0xA8FF) || (code >= 0x1CD0 && code <= 0x1CFF);
+const LETTER_OR_MARK_RE = /[\p{L}\p{M}]/u;
+
+function classifyChar(ch, prevScript) {
+  const code = ch.codePointAt(0);
+  if (DEVA_SCRIPT_RE(code)) return 'deva';
+  if (LETTER_OR_MARK_RE.test(ch)) return 'latin';
+  // Neutral characters (spaces, digits, punctuation) stay attached to whatever script run
+  // they're adjacent to, so a run never gets split in the middle of a word.
+  return prevScript || 'latin';
+}
+
+function splitScriptRuns(text) {
+  const runs = [];
+  let current = '';
+  let currentScript = null;
+  for (const ch of text) {
+    const script = classifyChar(ch, currentScript);
+    if (currentScript === null || script === currentScript) {
+      current += ch;
+    } else {
+      runs.push({ text: current, script: currentScript });
+      current = ch;
+    }
+    currentScript = script;
+  }
+  if (current) runs.push({ text: current, script: currentScript });
+  return runs;
+}
+
+const SHAPING_FONT_FILES = {
+  deva: { regular: 'NotoSansDevanagari-Regular.ttf', bold: 'NotoSansDevanagari-Bold.ttf' },
+  latin: { regular: 'DejaVuSans.ttf', bold: 'DejaVuSans-Bold.ttf' }
+};
+const shapingFontCache = new Map();
+function getShapingFont(script, bold) {
+  const key = `${script}:${bold ? 'bold' : 'regular'}`;
+  let font = shapingFontCache.get(key);
+  if (!font) {
+    const file = SHAPING_FONT_FILES[script][bold ? 'bold' : 'regular'];
+    font = fontkit.openSync(path.join(fontDir, file));
+    shapingFontCache.set(key, font);
+  }
+  return font;
+}
+
+// Shapes `text` and returns an SVG fragment of positioned <path> glyphs plus its total width,
+// both anchored at the group's local (0, 0) baseline origin.
+function shapeToGlyphPaths(text, fontSize, bold) {
+  let penX = 0;
+  let body = '';
+  for (const run of splitScriptRuns(String(text ?? ''))) {
+    if (!run.text) continue;
+    const font = getShapingFont(run.script, bold);
+    const glyphRun = font.layout(run.text);
+    const scale = fontSize / font.unitsPerEm;
+    for (let i = 0; i < glyphRun.glyphs.length; i++) {
+      const glyph = glyphRun.glyphs[i];
+      const pos = glyphRun.positions[i];
+      const d = glyph.path && glyph.path.toSVG();
+      if (d) {
+        const gx = penX + pos.xOffset * scale;
+        const gy = -pos.yOffset * scale;
+        body += `<path transform="translate(${gx.toFixed(2)},${gy.toFixed(2)}) scale(${scale.toFixed(6)},${(-scale).toFixed(6)})" d="${d}"/>`;
+      }
+      penX += pos.xAdvance * scale;
+    }
+  }
+  return { body, width: penX };
+}
+
+// Drop-in replacement for an SVG <text> element that may contain Devanagari.
+function shapedText(x, y, text, { fontSize, fill, weight = '400', anchor = 'start' } = {}) {
+  const bold = Number(weight) >= 600;
+  const { body, width } = shapeToGlyphPaths(text, fontSize, bold);
+  let tx = x;
+  if (anchor === 'middle') tx = x - width / 2;
+  else if (anchor === 'end') tx = x - width;
+  return `<g transform="translate(${tx.toFixed(2)},${y.toFixed(2)})" fill="${fill}">${body}</g>`;
+}
+// --------------------------------------------------------------------------------------------
+
 const cleanAss = s => String(s ?? '').replace(/[{}\\]/g, '').replace(/\r?\n/g, ' ').trim();
 const clock = sec => `0:${String(Math.floor(sec / 60)).padStart(2, '0')}:${(sec % 60).toFixed(2).padStart(5, '0')}`;
 
@@ -248,7 +338,7 @@ function wrapLines(text, maxChars = 24, maxLines = 4) {
 
 function renderTextLines(lines, x, yStart, lineHeight, fontSize, fill, weight = '700', anchor = 'start', maxLines = 4) {
   return lines.slice(0, maxLines).map((line, idx) =>
-    `<text x="${x}" y="${yStart + idx * lineHeight}" text-anchor="${anchor}" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="${fontSize}" font-weight="${weight}" fill="${fill}">${xmlEsc(line)}</text>`
+    shapedText(x, yStart + idx * lineHeight, line, { fontSize, fill, weight, anchor })
   ).join('');
 }
 
@@ -318,8 +408,8 @@ function buildSceneGraphic(scene, index, totalScenes, palette, industry, cta) {
       <rect x="114" y="758" width="852" height="36" fill="${palette.id === 'whatsapp_live' ? '#075E54' : palette.darkBand}"/>
       <rect x="150" y="714" width="54" height="54" rx="16" fill="#22C55E"/>
       <text x="177" y="751" text-anchor="middle" font-family="DejaVu Sans" font-size="28" font-weight="800" fill="#FFFFFF">S</text>
-      <text x="224" y="739" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="30" font-weight="700" fill="#FFFFFF">${xmlEsc(cue.entity)}</text>
-      <text x="224" y="772" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="22" fill="#D1FAE5">${xmlEsc(cue.role)} · Instant Reply Active</text>
+      ${shapedText(224, 739, cue.entity, { fontSize: 30, fill: '#FFFFFF', weight: '700' })}
+      ${shapedText(224, 772, `${cue.role} · Instant Reply Active`, { fontSize: 22, fill: '#D1FAE5' })}
 
       <rect x="148" y="832" width="660" height="132" rx="22" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1.5"/>
       <text x="176" y="868" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#64748B">NEW ENQUIRY · SAMPLE FLOW</text>
@@ -392,8 +482,8 @@ function buildSceneGraphic(scene, index, totalScenes, palette, industry, cta) {
           <rect x="116" y="${top}" width="848" height="142" rx="20" fill="${palette.surfaceAlt}" stroke="${cardBorder}" stroke-width="1.5"/>
           <rect x="142" y="${top + 31}" width="80" height="80" rx="18" fill="${palette.accent}"/>
           <text x="182" y="${top + 82}" text-anchor="middle" font-family="DejaVu Sans" font-size="30" font-weight="800" fill="#FFFFFF">${st.n}</text>
-          <text x="248" y="${top + 64}" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="30" font-weight="700" fill="${primaryText}">${xmlEsc(st.title)}</text>
-          <text x="248" y="${top + 106}" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="24" fill="${subText}">${xmlEsc(st.sub)}</text>
+          ${shapedText(248, top + 64, st.title, { fontSize: 30, fill: primaryText, weight: '700' })}
+          ${shapedText(248, top + 106, st.sub, { fontSize: 24, fill: subText })}
         `;
       }).join('')}
     `;
@@ -406,10 +496,10 @@ function buildSceneGraphic(scene, index, totalScenes, palette, industry, cta) {
       <rect x="122" y="746" width="836" height="598" rx="22" fill="${palette.surface}" stroke="${palette.accent}" stroke-width="3"/>
       <text x="540" y="838" text-anchor="middle" font-family="DejaVu Sans" font-size="25" font-weight="800" fill="${palette.accentDark}">NEXT PRACTICAL STEP FOR YOUR BUSINESS</text>
       <text x="540" y="914" text-anchor="middle" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="44" font-weight="800" fill="#0F172A">Book Your Enquiry Audit</text>
-      <text x="540" y="968" text-anchor="middle" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="27" fill="#475569">Tailored workflow map for ${xmlEsc(cue.entity)}</text>
+      ${shapedText(540, 968, `Tailored workflow map for ${cue.entity}`, { fontSize: 27, fill: '#475569', anchor: 'middle' })}
 
       <rect x="190" y="1028" width="700" height="126" rx="22" fill="${palette.accent}"/>
-      <text x="540" y="1104" text-anchor="middle" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="44" font-weight="800" fill="#FFFFFF">${xmlEsc(keyword.toUpperCase())}</text>
+      ${shapedText(540, 1104, keyword.toUpperCase(), { fontSize: 44, fill: '#FFFFFF', weight: '800', anchor: 'middle' })}
 
       <text x="540" y="1218" text-anchor="middle" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="25" font-weight="700" fill="#0F172A">ShrikantAI Innovations · Pune, India</text>
       <text x="540" y="1260" text-anchor="middle" font-family="DejaVu Sans" font-size="22" fill="#64748B">AI Automation · WhatsApp Agents · Voice AI · CRM</text>
@@ -426,7 +516,7 @@ function buildSceneGraphic(scene, index, totalScenes, palette, industry, cta) {
 
     <rect x="118" y="1018" width="406" height="164" rx="20" fill="${palette.surfaceAlt}" stroke="${cardBorder}" stroke-width="1.5"/>
     <text x="148" y="1064" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="${subText}">FOCUS AREA</text>
-    <text x="148" y="1116" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="30" font-weight="800" fill="${primaryText}">${xmlEsc(industry.slice(0, 22) || 'Clinic & SMBs')}</text>
+    ${shapedText(148, 1116, industry.slice(0, 22) || 'Clinic & SMBs', { fontSize: 30, fill: primaryText, weight: '800' })}
     <text x="148" y="1152" font-family="DejaVu Sans" font-size="21" fill="${palette.accentDark}">Zero missed enquiries</text>
 
     <rect x="556" y="1018" width="406" height="164" rx="20" fill="${palette.surfaceAlt}" stroke="${cardBorder}" stroke-width="1.5"/>
@@ -482,7 +572,7 @@ export function renderSceneSvg(scene, index, totalScenes, options = {}) {
   <!-- Bottom Action & Safe-Area Bar (keeps clear of IG right/bottom UI) -->
   <rect x="84" y="1438" width="912" height="128" rx="22" fill="${palette.surface}" stroke="${palette.border}" stroke-width="2"/>
   <text x="122" y="1492" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="${palette.accentDark}">CONVERSION GOAL</text>
-  <text x="122" y="1536" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="31" font-weight="800" fill="#0F172A">${xmlEsc(ctaLabel)}</text>
+  ${shapedText(122, 1536, ctaLabel, { fontSize: 31, fill: '#0F172A', weight: '800' })}
   <rect x="692" y="1464" width="272" height="76" rx="16" fill="${palette.accent}"/>
   <text x="828" y="1512" text-anchor="middle" font-family="DejaVu Sans" font-size="26" font-weight="800" fill="#FFFFFF">AI GROWTH OS</text>
 </svg>`;
