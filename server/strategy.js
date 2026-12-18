@@ -396,13 +396,17 @@ Objective: Generate ONE high-conversion Instagram Reel using the "${frameworkObj
 CRITICAL RULES:
 - Never invent customer names, testimonials, case study metrics, revenue guarantees, or fake urgency.
 - Avoid repeating these recently used hooks: ${JSON.stringify(opt.recentHooks.slice(-8))}
-- Structure 6 scenes totaling 22–34 seconds:
-  Scene 1 (0-3s): Interrupting attention hook ("cinematic_opening")
-  Scene 2 (3-8s): Customer problem ("problem_demo")
-  Scene 3 (8-15s): Consequences or manual vs AI contrast ("split_comparison")
-  Scene 4 (15-24s): Practical solution UI demo using clearly labeled sample flow ("product_ui_demo")
-  Scene 5 (24-29s): Business workflow / proof steps ("infographic_workflow")
-  Scene 6 (29-34s): Single clear CTA ("cta_ending") asking to DM "${goalObj.keyword}"
+- This Reel must feel like REAL HUMAN BEHAVIOUR filmed on a phone, NOT software UI, NOT dashboards, NOT mockups, NOT AI-looking graphics.
+- Tell a small relatable human story: a real person (shop owner, receptionist, patient, customer) in a specific everyday moment, with a natural emotion (worry, impatience, relief, pride). Vary the story, setting and hook every time; never reuse a generic template.
+- Structure 6 scenes totaling 22–34 seconds, one human moment per scene:
+  Scene 1 (0-3s): Pattern-interrupt moment that stops the scroll (\"cinematic_opening\")
+  Scene 2 (3-8s): The person feeling the pain (\"problem_demo\")
+  Scene 3 (8-15s): The consequence in human terms, e.g. customer walks away or owner stays late (\"split_comparison\")
+  Scene 4 (15-24s): The relief moment once replies/bookings happen automatically (\"product_ui_demo\")
+  Scene 5 (24-29s): The calmer, in-control owner or team (\"infographic_workflow\")
+  Scene 6 (29-34s): Single clear CTA (\"cta_ending\") asking to DM \"${goalObj.keyword}\"
+- Every scene needs \"footageQuery\": 2-5 plain English words to search real stock video of people (e.g. \"shop owner worried phone\", \"receptionist busy phone\", \"customer waiting impatient\", \"smiling woman reading phone\"). Real people, real settings, no screens or graphics. Each scene's footageQuery must differ.
+- Spoken lines sound like a real person talking, conversational, no marketing jargon, no buzzword lists.
 - For Marathi (mr-IN) or Hindi (hi-IN), write natural everyday Devanagari spoken lines (English tech terms like WhatsApp/AI/CRM allowed) and concise punchy onScreenText (max 7 words).
 Return ONLY valid JSON:
 {
@@ -419,6 +423,7 @@ Return ONLY valid JSON:
       "onScreenText": "...",
       "voiceover": "...",
       "visual": "...",
+      "footageQuery": "...",
       "cameraMotion": "slow_zoom_in|pan_up|static_focus|slow_zoom_out",
       "transition": "fade|smoothleft|slideleft|dissolve",
       "durationSec": 4.5
@@ -458,6 +463,7 @@ Return ONLY valid JSON:
     onScreenText: trim(s.onScreenText, 110),
     voiceover: trim(s.voiceover, 320),
     visual: trim(s.visual, 240) || 'Realistic domain workflow scene',
+    footageQuery: trim(s.footageQuery, 80).replace(/[^\p{L}\p{N} ]/gu, '').trim(),
     cameraMotion: trim(s.cameraMotion, 30) || 'slow_zoom_in',
     transition: trim(s.transition, 30) || (idx % 2 ? 'smoothleft' : 'fade'),
     durationSec: Math.min(8, Math.max(2.8, Number(s.durationSec) || 4.8))

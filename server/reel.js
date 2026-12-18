@@ -593,6 +593,135 @@ function renderScenePng(svgString, outPngPath) {
   return outPngPath;
 }
 
+
+// --- Real human footage (Pexels) ------------------------------------------------------------
+// Instead of drawing the same UI cards for every Reel, each scene gets a real stock clip of people
+// (owner worried on phone, customer waiting, relieved receptionist...). Needs PEXELS_API_KEY.
+const HUMAN_QUERIES = {
+  cinematic_opening: ['shop owner worried looking at phone', 'receptionist busy answering phone', 'woman frustrated checking smartphone'],
+  problem_demo: ['person waiting impatiently for reply phone', 'man annoyed staring at smartphone', 'customer waiting at counter'],
+  split_comparison: ['small business owner stressed paperwork', 'customer walking away disappointed', 'tired owner working late night'],
+  product_ui_demo: ['woman smiling reading phone message', 'happy customer booking appointment phone', 'relieved person looking at smartphone'],
+  infographic_workflow: ['business owner relaxed with coffee laptop', 'small team smiling working together', 'clinic staff talking with patient'],
+  social_proof: ['happy customers talking in shop', 'entrepreneur proud in own shop'],
+  cta_ending: ['confident smiling business owner', 'entrepreneur looking at camera smiling']
+};
+const INDUSTRY_PREFIX = [
+  [/dental|dentist|orthodont/i, 'dentist clinic'], [/derma|skin|clinic|doctor|hospital|health/i, 'clinic'],
+  [/real estate|property|builder/i, 'real estate agent'], [/laundry|dry clean/i, 'laundry shop'],
+  [/salon|spa|beauty/i, 'salon'], [/restaurant|cafe|food/i, 'restaurant owner'], [/gym|fitness/i, 'gym']
+];
+
+function footageQueriesFor(scene, idx, industry = '') {
+  const pool = HUMAN_QUERIES[scene.sceneType] || HUMAN_QUERIES.cinematic_opening;
+  const prefix = (INDUSTRY_PREFIX.find(([re]) => re.test(industry)) || [])[1] || '';
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  return [scene.footageQuery, prefix && `${prefix} ${pick.split(' ').slice(0, 3).join(' ')}`, pick, 'small business owner smartphone']
+    .filter(Boolean).map(q => String(q).slice(0, 80));
+}
+
+// Local library: drop any .mp4 clips into server/footage/ (or FOOTAGE_DIR). File names help matching, e.g. "worried-owner-phone.mp4".
+const LOCAL_FOOTAGE_DIR = process.env.FOOTAGE_DIR || path.join(path.dirname(new URL(import.meta.url).pathname), 'footage');
+const localClips = () => { try { return fs.readdirSync(LOCAL_FOOTAGE_DIR).filter(f => /\.(mp4|mov|m4v)$/i.test(f)).map(f => path.join(LOCAL_FOOTAGE_DIR, f)); } catch { return []; } };
+const footageEnabled = () => Boolean(process.env.PEXELS_API_KEY || process.env.PIXABAY_API_KEY || process.env.UNSPLASH_ACCESS_KEY || localClips().length);
+
+function pickLocalClip(queries, used) {
+  const clips = localClips().filter(f => !used.has(f));
+  if (!clips.length) return null;
+  const words = queries.join(' ').toLowerCase().split(/\W+/).filter(w => w.length > 3);
+  const scored = clips.map(f => ({ f, score: words.filter(w => path.basename(f).toLowerCase().includes(w)).length }));
+  const best = Math.max(...scored.map(c => c.score));
+  const pool = scored.filter(c => c.score === best);
+  return pool[Math.floor(Math.random() * pool.length)].f;
+}
+
+async function downloadClip(link, dir, idx, ext = 'mp4') {
+  const dl = await fetch(link, { signal: AbortSignal.timeout(60000) });
+  if (!dl.ok) return null;
+  const buf = Buffer.from(await dl.arrayBuffer());
+  if (buf.length < (ext === 'jpg' ? 10000 : 50000) || buf.length > 40 * 1024 * 1024) return null;
+  const out = path.join(dir, `footage-${idx}.${ext}`);
+  fs.writeFileSync(out, buf);
+  return out;
+}
+
+// Each provider returns [{ id, link }] candidates for a query.
+async function searchPexels(q) {
+  const res = await fetch(`https://api.pexels.com/videos/search?query=${encodeURIComponent(q)}&orientation=portrait&size=medium&per_page=15`, {
+    headers: { Authorization: process.env.PEXELS_API_KEY }, signal: AbortSignal.timeout(12000)
+  });
+  if (!res.ok) return [];
+  return ((await res.json()).videos || []).filter(v => v.duration >= 4).map(v => {
+    const files = (v.video_files || []).filter(f => f.file_type === 'video/mp4' && f.height >= f.width && f.width >= 540).sort((a, b) => a.width - b.width);
+    const file = files.find(f => f.width >= 720) || files.at(-1);
+    return file ? { id: `px${v.id}`, link: file.link } : null;
+  }).filter(Boolean);
+}
+
+// Pixabay has no portrait filter; landscape clips are centre-cropped to 9:16 by the render step.
+async function searchPixabay(q) {
+  const res = await fetch(`https://pixabay.com/api/videos/?key=${encodeURIComponent(process.env.PIXABAY_API_KEY)}&q=${encodeURIComponent(q)}&video_type=film&per_page=20&safesearch=true`, {
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!res.ok) return [];
+  return ((await res.json()).hits || []).filter(h => h.duration >= 4).map(h => {
+    const v = h.videos?.medium?.url ? h.videos.medium : (h.videos?.large?.url ? h.videos.large : h.videos?.small);
+    return v?.url ? { id: `pb${h.id}`, link: v.url } : null;
+  }).filter(Boolean);
+}
+
+// Unsplash: real photos of people (not video). Rendered with a slow camera pan. Attribution/download ping per API terms.
+async function searchUnsplash(q) {
+  const key = process.env.UNSPLASH_ACCESS_KEY;
+  const res = await fetch(`https://api.unsplash.com/search/photos?query=${encodeURIComponent(q)}&orientation=portrait&content_filter=high&per_page=15`, {
+    headers: { Authorization: `Client-ID ${key}` }, signal: AbortSignal.timeout(12000)
+  });
+  if (!res.ok) return [];
+  return ((await res.json()).results || []).filter(r => r.urls?.regular).map(r => ({ id: `un${r.id}`, link: r.urls.regular, image: true, ping: r.links?.download_location }));
+}
+
+async function fetchFootage(queries, dir, idx, used) {
+  const providers = [process.env.PEXELS_API_KEY && searchPexels, process.env.PIXABAY_API_KEY && searchPixabay, process.env.UNSPLASH_ACCESS_KEY && searchUnsplash].filter(Boolean);
+  for (const q of queries) {
+    for (const search of providers) {
+      try {
+        const options = (await search(q)).filter(c => !used.has(c.id));
+        if (!options.length) continue;
+        const pick = options[Math.floor(Math.random() * Math.min(options.length, 8))];
+        const out = await downloadClip(pick.link, dir, idx, pick.image ? 'jpg' : 'mp4');
+        if (out) {
+          used.add(pick.id);
+          if (pick.ping) fetch(pick.ping, { headers: { Authorization: `Client-ID ${process.env.UNSPLASH_ACCESS_KEY}` } }).catch(() => {});
+          return out;
+        }
+      } catch { /* try next provider/query */ }
+    }
+  }
+  const local = pickLocalClip(queries, used);
+  if (local) { used.add(local); return local; }
+  return null;
+}
+
+// Transparent overlay on top of real footage: readable headline + scrims, last scene gets the DM keyword. No UI cards.
+function renderHumanOverlaySvg(scene, index, total, { cta = 'DM GROWTH', backdrop = false } = {}) {
+  const lines = wrapLines(scene.onScreenText || '', 20, 3);
+  const last = index === total - 1;
+  const keyword = String(cta).trim().slice(0, 28).toUpperCase();
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920">
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0.62"/><stop offset="1" stop-color="#000" stop-opacity="0"/></linearGradient>
+    <linearGradient id="bot" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.78"/></linearGradient>
+    <linearGradient id="bk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1b24"/><stop offset="1" stop-color="#0b0b10"/></linearGradient>
+  </defs>
+  ${backdrop ? '<rect width="1080" height="1920" fill="url(#bk)"/>' : ''}
+  <rect x="0" y="0" width="1080" height="760" fill="url(#top)"/>
+  <rect x="0" y="1100" width="1080" height="820" fill="url(#bot)"/>
+  ${renderTextLines(lines, 70, 250, 84, 68, '#FFFFFF', '800', 'start', 3)}
+  ${last ? `<rect x="190" y="1330" width="700" height="120" rx="60" fill="#FFFFFF"/>${shapedText(540, 1406, keyword, { fontSize: 46, fill: '#111111', weight: '800', anchor: 'middle' })}` : ''}
+</svg>`;
+}
+
 const subtitlesAss = (scenes, times, cta = 'DM GROWTH') => {
   const end = clock(times.at(-1));
   return `[Script Info]
@@ -628,8 +757,10 @@ function computeContentHash(slides, voice, voiceSettings, scenesMeta, creativeSt
         t: s.sceneType,
         v: s.visual,
         d: s.durationSec,
-        tr: s.transition
-      }))
+        tr: s.transition,
+        fq: s.footageQuery
+      })),
+      footage: footageEnabled()
     }))
     .digest('hex')
     .slice(0, 16);
@@ -651,6 +782,7 @@ async function executeRender(id, slides, voice, voiceSettings = {}, options = {}
         voiceover: s.voiceover || voice?.[i] || slides[i] || '',
         visual: s.visual || '',
         sceneType: s.sceneType || '',
+        footageQuery: s.footageQuery || '',
         cameraMotion: s.cameraMotion || 'slow_zoom_in',
         transition: s.transition || (i % 2 ? 'smoothleft' : 'fade'),
         durationSec: Number(s.durationSec) || 0
@@ -725,8 +857,21 @@ async function executeRender(id, slides, voice, voiceSettings = {}, options = {}
     const visibleDurations = durations.map((d, i) => (i === 0 ? d - xfadeDur * 0.5 : i === durations.length - 1 ? d - xfadeDur * 0.5 : d - xfadeDur));
     const times = visibleDurations.reduce((acc, d) => [...acc, acc.at(-1) + Math.max(1.5, d)], [0]);
 
+    const footage = [];
+    if (footageEnabled() && options.humanFootage !== false) {
+      updateJob({ status: 'rendering', progress: 30, step: 'Finding real human footage' });
+      const used = new Set();
+      for (let i = 0; i < normalizedScenes.length; i++) {
+        footage.push(await fetchFootage(footageQueriesFor(normalizedScenes[i], i, options.industry || ''), dir, i, used));
+      }
+    } else if (!footageEnabled()) {
+      console.warn('No PEXELS_API_KEY / PIXABAY_API_KEY and no clips in server/footage: using graphic template scenes instead of real human footage.');
+    }
+    const footageMode = footage.some(Boolean);
+
     updateJob({ status: 'rendering', progress: 40, step: `Rendering ${normalizedScenes.length} custom scene frames` });
     const pngPaths = normalizedScenes.map((scene, idx) => {
+      if (footageMode) return renderScenePng(renderHumanOverlaySvg(scene, idx, normalizedScenes.length, { cta: voiceSettings.cta || 'DM GROWTH', backdrop: !footage[idx] }), path.join(dir, `scene-${idx}.png`));
       const svg = renderSceneSvg(scene, idx, normalizedScenes.length, {
         creativeStyle,
         industry: options.industry || '',
@@ -753,7 +898,31 @@ async function executeRender(id, slides, voice, voiceSettings = {}, options = {}
     const fx = sceneCount > 1 ? Math.max(2, Math.round(xfadeDur * FPS)) : 0;
     const sceneFrames = durations.map(d => Math.max(fx * 2 + 2, Math.round(d * FPS)));
     const clipFiles = [];
-    for (let i = 0; i < sceneCount; i++) {
+    if (footageMode) {
+      // Real footage: quick hard cuts (natural for phone-shot Reels), headline overlay on each clip.
+      for (let i = 0; i < sceneCount; i++) {
+        const frames = Math.round(Math.max(1.5, visibleDurations[i]) * FPS);
+        const body = path.join(dir, `body-${i}.mp4`);
+        if (footage[i] && /\.jpe?g$/i.test(footage[i])) {
+          // Real photo with slow camera pan (alternating direction per scene)
+          const secs = (frames / FPS + 0.5).toFixed(3);
+          const px = i % 2 ? `(iw-ow)*(1-t/${secs})` : `(iw-ow)*t/${secs}`;
+          await ff(['-loop', '1', '-framerate', String(FPS), '-t', secs, '-i', footage[i], '-loop', '1', '-framerate', '1', '-t', secs, '-i', pngPaths[i],
+            '-filter_complex', `[0:v]scale=${Math.round(OUT_W * 1.3)}:${Math.round(OUT_H * 1.3)}:force_original_aspect_ratio=increase,crop=${OUT_W}:${OUT_H}:x='${px}':y='(ih-oh)/2',setsar=1,fps=${FPS},eq=brightness=-0.04[v];[v][1:v]overlay=0:0,format=yuv420p[o]`,
+            '-map', '[o]', '-an', '-frames:v', String(frames), ...clipEnc, body]);
+        } else if (footage[i]) {
+          await ff(['-stream_loop', '-1', '-i', footage[i], '-loop', '1', '-framerate', '1', '-i', pngPaths[i],
+            '-filter_complex', `[0:v]scale=${OUT_W}:${OUT_H}:force_original_aspect_ratio=increase,crop=${OUT_W}:${OUT_H},setsar=1,fps=${FPS},eq=brightness=-0.04:saturation=1.08[v];[v][1:v]overlay=0:0,format=yuv420p[o]`,
+            '-map', '[o]', '-an', '-frames:v', String(frames), ...clipEnc, body]);
+        } else {
+          await ff(['-loop', '1', '-framerate', '1', '-t', (frames / FPS + 1.5).toFixed(3), '-i', pngPaths[i],
+            '-vf', `${vf},fps=${FPS}`, '-frames:v', String(frames), ...clipEnc, body]);
+        }
+        clipFiles.push(body);
+        updateJob({ status: 'rendering', progress: 65 + Math.round(((i + 1) / sceneCount) * 20), step: `Rendered scene ${i + 1} of ${sceneCount}` });
+      }
+    }
+    for (let i = 0; !footageMode && i < sceneCount; i++) {
       const bodyFrames = sceneFrames[i] - (i > 0 ? fx : 0) - (i < sceneCount - 1 ? fx : 0);
       const body = path.join(dir, `body-${i}.mp4`);
       // Static slide: decode the PNG once per second (-framerate 1) and let fps= repeat it, instead of
