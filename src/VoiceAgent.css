@@ -126,3 +126,36 @@
 .voiceWorkspace .voiceAutoPanel .voiceCallStatus{
   background:#26364C!important;color:#C4D0E1!important
 }
+/* ---- AI Employee: dark-shell contrast fixes ---- */
+
+/* Chat bubbles */
+.voiceWorkspace .voiceAutoPanel .voiceBubble{
+  background:#17253A;border:1px solid rgba(148,163,184,.22);color:#E7EEF9
+}
+.voiceWorkspace .voiceAutoPanel .voiceBubble.user{
+  background:#1E3A66;border-color:#3B6FB8
+}
+.voiceWorkspace .voiceAutoPanel .voiceBubble p{color:#EDF4FF}
+.voiceWorkspace .voiceAutoPanel .voiceBubble small{color:#8EC5FF}
+.voiceWorkspace .voiceAutoPanel .voiceTyping{color:#A0AEC4}
+
+/* Recent conversations (side column, outside .voiceAutoPanel) */
+.voiceWorkspace .voiceSideStack .voiceAutoSession{
+  background:transparent!important;color:#E7EEF9!important;
+  border-bottom:1px solid rgba(148,163,184,.16)!important
+}
+.voiceWorkspace .voiceSideStack .voiceAutoSession b{color:#F1F5FC!important}
+.voiceWorkspace .voiceSideStack .voiceAutoSession small{color:#9EADC3!important}
+.voiceWorkspace .voiceSideStack .voiceAutoSession.active,
+.voiceWorkspace .voiceSideStack .voiceAutoSession:hover{background:#1B2B42!important}
+
+/* Side panel text */
+.voiceWorkspace .voiceSideStack .voicePanel h3{color:#F1F5FC}
+.voiceWorkspace .voiceSideStack .voiceMuted{color:#A0AEC4}
+.voiceWorkspace .voiceErrorText{color:#FF8A9B!important}
+
+/* Disabled buttons: clearly disabled, but still readable */
+.voiceWorkspace .voicePrimary:disabled,
+.voiceWorkspace .voiceMicButton:disabled{
+  opacity:1;background:#26364C;color:#8FA0B8;box-shadow:none;cursor:not-allowed
+}
