@@ -115,6 +115,9 @@ export const CREATIVE_STYLES = {
 };
 
 const jobs = new Map();
+// Output size. Default 1080x1920. On a Render FREE instance (0.1 CPU) set REEL_WIDTH=720 for ~2x faster renders.
+const OUT_W = Number(process.env.REEL_WIDTH) === 720 ? 720 : 1080;
+const OUT_H = OUT_W === 720 ? 1280 : 1920;
 const renderQueue = [];
 let workerBusy = false;
 
@@ -487,7 +490,7 @@ export function renderSceneSvg(scene, index, totalScenes, options = {}) {
 
 function renderScenePng(svgString, outPngPath) {
   const resvg = new Resvg(svgString, {
-    fitTo: { mode: 'width', value: 1080 },
+    fitTo: { mode: 'width', value: OUT_W },
     font: {
       loadSystemFonts: false,
       fontDirs: [fontDir],
@@ -581,7 +584,7 @@ async function executeRender(id, slides, voice, voiceSettings = {}, options = {}
     creativeStyle
   );
 
-  const cachedOut = path.join(CACHE_DIR, `reel-${id}-${hash}.mp4`);
+  const cachedOut = path.join(CACHE_DIR, `reel-${id}-${hash}${OUT_W === 1080 ? '' : `-${OUT_W}`}.mp4`);
   const legacyOut = path.join(os.tmpdir(), `reel-${id}.mp4`);
   if (fs.existsSync(cachedOut)) {
     fs.copyFileSync(cachedOut, legacyOut);
@@ -655,7 +658,7 @@ async function executeRender(id, slides, voice, voiceSettings = {}, options = {}
     const ff = (args) => run(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', ...args], { timeout: 240000, maxBuffer: 4 * 1024 * 1024 });
     const clipEnc = ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '16', '-threads', '1', '-x264-params', lean,
       '-pix_fmt', 'yuv420p', '-r', String(FPS), '-video_track_timescale', '90000'];
-    const vf = 'scale=1080:1920,setsar=1,format=yuv420p';
+    const vf = `scale=${OUT_W}:${OUT_H},setsar=1,format=yuv420p`;
     const sceneCount = normalizedScenes.length;
     const fx = sceneCount > 1 ? Math.max(2, Math.round(xfadeDur * FPS)) : 0;
     const sceneFrames = durations.map(d => Math.max(fx * 2 + 2, Math.round(d * FPS)));
@@ -663,8 +666,10 @@ async function executeRender(id, slides, voice, voiceSettings = {}, options = {}
     for (let i = 0; i < sceneCount; i++) {
       const bodyFrames = sceneFrames[i] - (i > 0 ? fx : 0) - (i < sceneCount - 1 ? fx : 0);
       const body = path.join(dir, `body-${i}.mp4`);
-      await ff(['-loop', '1', '-framerate', String(FPS), '-t', (bodyFrames / FPS + 0.1).toFixed(3), '-i', pngPaths[i],
-        '-vf', vf, '-frames:v', String(bodyFrames), ...clipEnc, body]);
+      // Static slide: decode the PNG once per second (-framerate 1) and let fps= repeat it, instead of
+      // re-decoding a 1080x1920 PNG for every frame. ~3x faster on small CPUs, identical output.
+      await ff(['-loop', '1', '-framerate', '1', '-t', (bodyFrames / FPS + 1.5).toFixed(3), '-i', pngPaths[i],
+        '-vf', `${vf},fps=${FPS}`, '-frames:v', String(bodyFrames), ...clipEnc, body]);
       clipFiles.push(body);
       if (i < sceneCount - 1) {
         const tr = TRANSITION_MAP[normalizedScenes[i + 1].transition] || 'fade';
@@ -701,7 +706,7 @@ async function executeRender(id, slides, voice, voiceSettings = {}, options = {}
       '-t', targetDuration.toFixed(2),
       '-r', String(FPS),
       '-c:v', 'libx264',
-      '-preset', 'veryfast',
+      '-preset', process.env.REEL_PRESET || 'ultrafast', // set REEL_PRESET=veryfast for smaller files on a faster instance
       '-crf', '21',
       '-threads', '1',
       '-x264-params', lean,
