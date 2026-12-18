@@ -1,34 +1,24 @@
-import io
 import os
 import re
 import shutil
 import subprocess
 import textwrap
 import unicodedata
-import threading
 import uuid
-from functools import lru_cache
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
-from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
-from PIL import Image, ImageDraw, ImageFont, ImageOps
-
-Image.MAX_IMAGE_PIXELS = 40_000_000  # reject decompression bombs (~120 MB RGB max)
+from PIL import Image, ImageDraw, ImageFont
 
 APP_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = Path(os.getenv("VIDEO_OUTPUT_DIR", str(APP_DIR / "output"))).resolve()
 WORK_DIR = Path(os.getenv("VIDEO_WORK_DIR", str(APP_DIR / "work"))).resolve()
-WIDTH  = int(os.getenv("VIDEO_WIDTH",  "720"))
-HEIGHT = int(os.getenv("VIDEO_HEIGHT", "1280"))
-FPS    = int(os.getenv("VIDEO_FPS",    "24"))
+WIDTH, HEIGHT = 1080, 1920
+FPS = 30
 FFMPEG = os.getenv("FFMPEG_BINARY", "ffmpeg")
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
-SRC_W, SRC_H = int(WIDTH * 1.5), int(HEIGHT * 1.5)  # pre-scaled source for zoompan
-RENDER_LOCK = threading.BoundedSemaphore(1)  # 512 MB host: one render at a time
-X264_LOW_MEM = ["-threads", "1", "-x264-params", "threads=1:lookahead-threads=1:sync-lookahead=0:rc-lookahead=0:bframes=0:ref=1"]
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -54,7 +44,6 @@ def font_path(bold=False):
     return None
 
 
-@lru_cache(maxsize=16)
 def load_font(size, bold=False):
     path = font_path(bold)
     try:
@@ -64,7 +53,6 @@ def load_font(size, bold=False):
         return ImageFont.load_default()
 
 
-@lru_cache(maxsize=16)
 def load_latin_font(size, bold=False):
     name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
     local = APP_DIR / "fonts" / name
@@ -136,21 +124,18 @@ def render_scene(text_value: str, index: int, total: int, output: Path):
     draw.text((108, HEIGHT - 188), "DM GROWTH  •  SHRIKANTAI INNOVATIONS", font=load_latin_font(34, True), fill=(91, 235, 198))
     image.save(output, quality=94)
 
+
 def run_ffmpeg(args, timeout=240):
     if not shutil.which(FFMPEG):
         raise HTTPException(status_code=503, detail="FFmpeg is not installed on the video engine host.")
-    # free tier साठी threads + low memory
-    final_args = ["-threads", "1", "-filter_threads", "1"] + args
     try:
-        subprocess.run(
-            [FFMPEG, "-y", *final_args],
-            check=True, capture_output=True, text=True, timeout=timeout
-        )
+        subprocess.run([FFMPEG, "-y", *args], check=True, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=504, detail="Video rendering timed out.")
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or "FFmpeg rendering failed.")[-1200:]
         raise HTTPException(status_code=500, detail=detail)
+
 
 @app.get("/health")
 def health():
@@ -165,8 +150,6 @@ def text_video(payload: TextVideoRequest):
     lines = lines[:8]
     if not lines:
         raise HTTPException(status_code=400, detail="Add at least one scene or prompt.")
-    if not RENDER_LOCK.acquire(timeout=60):
-        raise HTTPException(status_code=503, detail="Video engine busy, retry shortly.")
     job = uuid.uuid4().hex
     job_dir = WORK_DIR / job
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -187,74 +170,50 @@ def text_video(payload: TextVideoRequest):
         run_ffmpeg([
             "-f", "concat", "-safe", "0", "-i", str(concat),
             "-vf", f"fps={FPS},format=yuv420p",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", *X264_LOW_MEM,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
             "-an", "-movflags", "+faststart", str(output)
         ])
     finally:
         shutil.rmtree(job_dir, ignore_errors=True)
-        RENDER_LOCK.release()
     return {"ok": True, "filename": output_name, "mode": "text_scene_video", "ai_motion_generated": False}
-
-
-def prepare_source(raw: bytes, dest: Path):
-    """Decode at reduced size, cover-crop to SRC_W x SRC_H, save as JPEG (keeps RAM small)."""
-    try:
-        im = Image.open(io.BytesIO(raw))
-        if im.format == "JPEG":
-            im.draft("RGB", (SRC_W, SRC_H))  # decoder downscales while reading
-        im = ImageOps.exif_transpose(im).convert("RGB")
-        im = ImageOps.fit(im, (SRC_W, SRC_H), Image.LANCZOS)
-        im.save(dest, "JPEG", quality=92)
-        im.close()
-    except Exception:
-        raise HTTPException(status_code=400, detail="The uploaded image could not be decoded.")
 
 
 @app.post("/api/video/image")
 async def image_video(request: Request):
-    mime = request.headers.get("content-type", "").split(";")[0].strip().lower()
-    if mime not in {"image/jpeg", "image/png", "image/webp"}:
+    mime = request.headers.get("content-type", "").lower()
+    extensions = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+    if mime not in extensions:
         raise HTTPException(status_code=415, detail="Upload a JPG, PNG, or WebP image.")
-    declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
+    raw = await request.body()
+    if not raw or len(raw) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="Image must be between 1 byte and 8 MB.")
-    chunks, size = [], 0
-    async for chunk in request.stream():  # cap while reading, never buffer an unbounded body
-        size += len(chunk)
-        if size > MAX_IMAGE_BYTES:
-            raise HTTPException(status_code=413, detail="Image must be between 1 byte and 8 MB.")
-        chunks.append(chunk)
-    raw = b"".join(chunks)
-    del chunks
-    if not raw:
-        raise HTTPException(status_code=413, detail="Image must be between 1 byte and 8 MB.")
-    return await run_in_threadpool(render_image_video, raw)
-
-
-def render_image_video(raw: bytes):
-    if not RENDER_LOCK.acquire(timeout=60):
-        raise HTTPException(status_code=503, detail="Video engine busy, retry shortly.")
     job = uuid.uuid4().hex
     job_dir = WORK_DIR / job
     job_dir.mkdir(parents=True, exist_ok=True)
-    source = job_dir / "source.jpg"
+    source = job_dir / f"source{extensions[mime]}"
     output_name = f"{job}.mp4"
     output = OUTPUT_DIR / output_name
     try:
-        prepare_source(raw, source)
-        del raw
-        # Honest free pan/zoom effect (not AI motion): one input frame -> 6s of zoompan output.
+        source.write_bytes(raw)
+        try:
+            with Image.open(source) as im:
+                im.verify()
+        except Exception:
+            raise HTTPException(status_code=400, detail="The uploaded image could not be decoded.")
+        # This is an honest free pan/zoom effect, not AI-generated object motion.
         run_ffmpeg([
-            "-i", str(source),
+            "-loop", "1", "-framerate", str(FPS), "-i", str(source),
             "-vf",
-            f"zoompan=z='min(zoom+0.0008,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-            f"d={FPS * 6}:s={WIDTH}x{HEIGHT}:fps={FPS},format=yuv420p",
-            "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", *X264_LOW_MEM,
-            "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(output)
+            f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
+            f"crop={WIDTH}:{HEIGHT},"
+            "zoompan=z='min(zoom+0.0012,1.12)':"
+            "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+            f"d=1:s={WIDTH}x{HEIGHT}:fps={FPS},format=yuv420p",
+            "-t", "6", "-an", "-c:v", "libx264", "-preset", "veryfast",
+            "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(output)
         ])
     finally:
         shutil.rmtree(job_dir, ignore_errors=True)
-        RENDER_LOCK.release()
     return {"ok": True, "filename": output_name, "mode": "image_motion_effect", "ai_motion_generated": False}
 
 

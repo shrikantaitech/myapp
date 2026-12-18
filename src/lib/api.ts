@@ -1,4 +1,4 @@
-const BASE = (import.meta.env.VITE_API_URL || 'https://myapp-ufla.onrender.com').replace(/\/$/, '');
+const BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const TOKEN_KEY = 'shrikantai_growth_token';
 let token = sessionStorage.getItem(TOKEN_KEY) || '';
 
@@ -7,6 +7,7 @@ export type Lead = {
   id: string; name: string; website: string; industry: string; location: string; contact: string;
   email: string; phone: string; need: string; evidence: string; sourceUrl: string; fitScore: number;
   estimatedValue: number; status: LeadStatus; notes: string; createdAt: string; updatedAt: string; verifiedAt?: string;
+  reelId?: string; campaignId?: string; ctaUsed?: string; leadSource?: string;
   wa?: WaInfo;
 };
 export type Proposal = { id: string; leadId: string; leadName: string; service: string; content: string; status: string; createdAt: string };
@@ -18,7 +19,7 @@ async function call<T>(path: string, options: { method?: string; body?: unknown;
   let response: Response;
   try {
     response = await fetch(`${BASE}${path}`, { method: options.method || (options.body ? 'POST' : 'GET'), headers, ...(options.body ? { body: JSON.stringify(options.body) } : {}) });
-  } catch { throw new Error('API connection failed. Check internet or Render service status.'); }
+  } catch { throw new Error('API connection failed. Check internet or server status.'); }
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && options.auth !== false) { logout(); window.location.reload(); }
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
@@ -68,16 +69,75 @@ export const getInsights = () => call<Insights>('/api/insights');
 export const growthGet = <T,>(path: string) => call<T>(`/api/growth/${path}`);
 export const aiAnalysis = <T,>() => call<T>('/api/growth/ai-analysis', { method: 'POST' });
 
+export type RenderJobState = { id?: string; status: 'queued' | 'rendering' | 'completed' | 'failed'; progress: number; step: string; error?: string; durationSec?: number | null };
+export type ReelScene = { sceneType: string; onScreenText: string; voiceover: string; visual: string; cameraMotion?: string; transition?: string; durationSec?: number };
 export type SocialMetrics = { reels: number; profileVisits: number; dms: number; qualifiedEnquiries: number; demosBooked: number; clientsWon: number; revenue: number; attributionMode: 'manual' | 'webhook' };
+export type PostInsights = { views?: number | null; reach?: number | null; watchTimeSec?: number | null; avgViewDurationSec?: number | null; retentionPct?: number | null; shares?: number | null; saves?: number | null; source?: string };
 export type SocialPost = {
-  id: string; audience: string; area: string; format: 'reel' | 'image'; hook: string; script: string; caption: string;
+  id: string; campaignId?: string; industry?: string; audience: string; area: string; format: 'reel' | 'image'; hook: string; script: string; caption: string;
   mediaUrl: string; scheduledAt: string; status: string; error: string; heygenId?: string; slides?: string[]; voice?: string[];
+  scenes?: ReelScene[]; framework?: string; frameworkName?: string; creativeStyle?: string; conversionGoal?: string; conversionGoalLabel?: string;
+  dmKeyword?: string; cta?: string; pinnedComment?: string; firstDmReply?: string; followupDm?: string; hashtags?: string[];
   voiceSettings?: { languageCode?: string; speaker?: string; pace?: number; temperature?: number; cta?: string };
   creativeScore?: number; offer?: string; pain?: string; hookReason?: string; qualifyingQuestions?: string[]; generationType?: string;
+  renderJob?: RenderJobState | null; insights?: PostInsights;
 };
-export type RevenueReelInput = { industry: string; audience: string; service: string; language: 'auto' | 'mr-IN' | 'hi-IN' | 'en-IN'; style: 'energetic' | 'professional' | 'storytelling' | 'cinematic'; voiceGender: 'male' | 'female'; location?: string };
-export const getSocial = () => call<{ connected: boolean; posts: SocialPost[]; metrics: SocialMetrics }>('/api/social');
-export const generateRevenueReel = (input: RevenueReelInput) => call<{ ok: boolean; post: SocialPost; mediaUrl: string; voiceConfigured: boolean }>('/api/social/revenue/generate', { body: input });
+export type RevenueReelInput = {
+  industry: string; audience: string; service: string; language: 'auto' | 'mr-IN' | 'hi-IN' | 'en-IN';
+  style: 'energetic' | 'professional' | 'storytelling' | 'cinematic'; voiceGender: 'male' | 'female'; location?: string;
+  framework?: string; creativeStyle?: string; conversionGoal?: string; campaignId?: string;
+};
+export type SocialConfig = {
+  services: string[];
+  frameworks: { id: string; name: string; goal: string }[];
+  conversionGoals: { id: string; label: string; keyword: string; cta: string }[];
+  creativeStyles: { id: string; label: string; description: string }[];
+  optimization: { recentHooks: string[]; recentFrameworks: string[]; bestFramework: string; bestCta: string; totalPosts: number; totalConversionEvents: number };
+};
+export type StrategyAnalysis = {
+  source: string; industry: string; service: string; location: string; conversionGoal: string;
+  targetAudience: string; purchasingIntent: string; painPoints: string[]; commonObjections: string[];
+  competitorPositioning: string; acquisitionOpportunity: string; recommendedFrameworks: string[];
+  recommendedCreativeStyle: string; angleIdeas: { framework: string; hook: string; angle: string; sceneFocus: string }[];
+};
+export type PerformanceReport = {
+  generatedAt: string; metaInsightsAvailable: boolean; metaStatusMessage: string;
+  summary: {
+    totalReels: number; publishedReels: number; views: number | null; reach: number | null;
+    avgWatchTimeSec: number | null; avgRetentionPct: number | null; shares: number | null; saves: number | null;
+    profileVisits: number; dmEnquiries: number; whatsappLeads: number; demoBookings: number; payingCustomers: number; revenue: number;
+  };
+  topHooks: any[]; weakHooks: any[]; repetitiveTopics: { topic: string; count: number }[];
+  bestFrameworks: { framework: string; reels: number; leads: number; demos: number; customers: number; revenue: number }[];
+  bestCtas: { cta: string; reels: number; enquiries: number; customers: number; revenue: number }[];
+  optimalSchedule: { slot: string; reels: number; score: number }[];
+  optimizationRecommendations: string[];
+  posts: any[];
+};
+export type AttributionDashboard = {
+  summary: { totalReels: number; totalDms: number; totalLeads: number; totalDemos: number; totalWon: number; pipelineValue: number; collectedRevenue: number };
+  reels: { reelId: string; campaignId: string; hook: string; audience: string; offer: string; cta: string; status: string; dms: number; qualifiedLeads: number; demosBooked: number; clientsWon: number; pipelineValue: number; collectedRevenue: number }[];
+  attributedLeads: { id: string; name: string; industry: string; location: string; phone: string; reelId: string; campaignId: string; ctaUsed: string; leadSource: string; status: string; estimatedValue: number; createdAt: string }[];
+};
+
+export const getSocialConfig = () => call<SocialConfig>('/api/social/config');
+export const analyzeContentStrategy = (input: { industry: string; audience?: string; service: string; location: string; conversionGoal: string }) =>
+  call<{ ok: boolean; analysis: StrategyAnalysis; optimization: SocialConfig['optimization'] }>('/api/social/strategy/analyze', { body: input });
+export const getSocial = () => call<{ connected: boolean; posts: SocialPost[]; metrics: SocialMetrics; jobs?: RenderJobState[] }>('/api/social');
+export const generateRevenueReel = (input: RevenueReelInput) =>
+  call<{ ok: boolean; post: SocialPost; mediaUrl: string; renderJob?: RenderJobState | null; voiceConfigured: boolean }>('/api/social/revenue/generate', { body: input });
+export const renderSocialPost = (id: string, creativeStyle?: string) =>
+  call<{ ok: boolean; renderJob: RenderJobState }>(`/api/social/${encodeURIComponent(id)}/render`, { body: creativeStyle ? { creativeStyle } : {} });
+export const getRenderJobs = () => call<{ jobs: RenderJobState[] }>('/api/social/jobs');
+export const getSocialPerformance = () => call<PerformanceReport>('/api/social/performance');
+export const savePostInsights = (id: string, metrics: Partial<PostInsights>) =>
+  call<{ ok: boolean; post: SocialPost }>(`/api/social/${encodeURIComponent(id)}/metrics`, { body: metrics });
+export const getAttributionDashboard = () => call<AttributionDashboard>('/api/social/attribution/dashboard');
+export const captureReelLead = (payload: {
+  postId: string; name: string; phone?: string; email?: string; industry?: string; location?: string;
+  need?: string; channel: 'instagram_dm' | 'whatsapp_reel'; estimatedValue?: number; demoBooked?: boolean; consent: boolean; note?: string;
+}) => call<{ ok: boolean; lead: Lead; attribution: AttributionDashboard }>('/api/social/attribution/capture-lead', { body: payload });
+export const deleteSocialPost = (id: string) => call<{ ok: boolean }>(`/api/social/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export const createTextVideo = (prompt: string, script: string, caption: string) =>
   call<{ ok: boolean; post: SocialPost }>('/api/social/video/text', { body: { prompt, script, caption } });
@@ -87,7 +147,7 @@ export const createImageVideo = async (file: File, caption: string) => {
   let response: Response;
   try {
     response = await fetch(`${BASE}/api/social/video/image?caption=${encodeURIComponent(caption)}`, { method: 'POST', headers, body: file });
-  } catch { throw new Error('API connection failed. Check internet or Render service status.'); }
+  } catch { throw new Error('API connection failed. Check internet or server status.'); }
   const data = await response.json().catch(() => ({}));
   if (response.status === 401) { logout(); window.location.reload(); }
   if (!response.ok) throw new Error(data.error || `Image video request failed (${response.status})`);
@@ -101,8 +161,6 @@ export const avatarVideo = (script: string) => call<{ ok: boolean }>('/api/socia
 export const refreshVideo = (id: string) => call<{ post: SocialPost }>(`/api/social/${id}/refresh`, { method: 'POST' });
 export const saveSocial = (id: string, changes: Partial<SocialPost> & { approve?: boolean }) => call<{ post: SocialPost }>(`/api/social/${id}`, { method: 'PATCH', body: changes });
 
-
-// WhatsApp outreach is always human-sent. These types describe the queue and its tracking state.
 export type MsgLang = 'en' | 'mr' | 'hi';
 export type WaStatus = 'confirmed' | 'likely' | 'unknown' | 'unlikely' | 'none' | 'invalid';
 export type OutreachAction = 'sent' | 'replied' | 'call_booked' | 'proposal_sent' | 'no_reply' | 'not_interested' | 'bad_number' | 'reset';
@@ -126,7 +184,7 @@ export const submitPublicEnquiry = (form: { name: string; email: string; phone: 
 export const startPublicCheckout = (input: { plan: string; name: string; email: string; phone: string }) =>
   call<{ ok: boolean; checkoutUrl?: string; message?: string }>('/public/checkout', { body: input, auth: false });
 
-export type RevenuePayment = { id: string; customer: string; amount: number; service: string; dueAt: string; reference: string; status: 'pending' | 'paid'; createdAt: string };
+export type RevenuePayment = { id: string; customer: string; amount: number; service: string; dueAt: string; reference: string; reelId?: string; leadId?: string; status: 'pending' | 'paid'; createdAt: string };
 export type RevenueSubscription = { id: string; customer: string; plan: string; amount: number; billing: 'monthly' | 'yearly'; nextBillingAt: string; status: 'active' | 'paused'; createdAt: string };
 export type RevenueData = { summary: { paid: number; pending: number; overdue: number; activeMrr: number; subscriptions: number }; payments: RevenuePayment[]; subscriptions: RevenueSubscription[] };
 export const getRevenue = () => call<RevenueData>('/api/revenue');

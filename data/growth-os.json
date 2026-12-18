@@ -1,0 +1,54 @@
+{
+  "leads": [],
+  "proposals": [],
+  "followups": [],
+  "activity": [
+    {
+      "id": "7504327c-46f0-41f5-b605-0e193fde36d9",
+      "event": "login",
+      "at": "2026-12-18T05:19:23.584Z",
+      "user": "admin"
+    },
+    {
+      "id": "4f3415a0-98af-4ff7-a370-0b5821a0f3ce",
+      "event": "login",
+      "at": "2026-12-18T05:19:19.309Z",
+      "user": "admin"
+    },
+    {
+      "id": "63ac423a-1346-4d4f-8c02-b74667b7181a",
+      "event": "login",
+      "at": "2026-12-18T04:50:07.979Z",
+      "user": "admin"
+    }
+  ],
+  "rejected": [],
+  "social": [],
+  "socialEvents": [],
+  "outreach": {},
+  "outreachEvents": [],
+  "revenuePayments": [],
+  "revenueSubscriptions": [],
+  "publicEnquiries": [],
+  "autopilot": {
+    "enabled": false,
+    "timezone": "Asia/Kolkata",
+    "runAt": "09:00",
+    "dailyTargets": 2,
+    "countPerMarket": 3,
+    "markets": [
+      "Pune, Maharashtra, India",
+      "Mumbai, Maharashtra, India",
+      "Bengaluru, Karnataka, India",
+      "London, United Kingdom",
+      "Dubai, United Arab Emirates",
+      "Singapore"
+    ],
+    "industry": "clinics, hospitals, real estate, professional services, manufacturers and SMEs",
+    "service": "AI Agents & Business Automation",
+    "lastRunDate": "",
+    "lastRunAt": "",
+    "marketCursor": 0,
+    "runs": []
+  }
+}

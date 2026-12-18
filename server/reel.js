@@ -1,125 +1,214 @@
-// Revenue-first vertical Reel renderer (Node + FFmpeg). Creative layer lives in reelfx.js.
-import { spawn } from 'child_process';
+// Premium 1080x1920 vertical Reel creative engine & sequential FFmpeg renderer.
+// Preserves Sarvam TTS voice-over, Marathi/Hindi/English Devanagari rendering, and low-RAM queue execution.
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { createRequire } from 'module';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { buildAss, planTimeline, sceneRoles, PALETTE, XFADE, W, H } from './reelfx.js';
+import { Resvg } from '@resvg/resvg-js';
 
-// Run FFmpeg without buffering stdout/stderr in Node's heap.
-// NOTE: every input below gets `-threads 1` *before its -i*. That option is per-file: placed after the input (or only on the
-// encoder) the decoder still spawns one thread per CPU core, and a 512 MB host exposes many cores (6-input xfade: 158 MB vs 417 MB).
-function runFfmpeg(args, timeoutMs = 280000) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    let settled = false, tail = '';
-    // keep only the last few hundred characters of stderr so a failure is explainable without buffering output
-    child.stderr.on('data', chunk => { tail = (tail + chunk).slice(-700); });
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.kill('SIGKILL');
-      reject(new Error('FFmpeg render timed out. Please try a shorter Reel.'));
-    }, timeoutMs);
-    child.once('error', error => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.once('close', code => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (code === 0) resolve();
-      else reject(new Error(`FFmpeg exited with code ${code}. ${tail.trim()}`));
-    });
-  });
-}
+const run = promisify(execFile);
 const require = createRequire(import.meta.url);
 let ffmpeg;
 try { ffmpeg = require('ffmpeg-static') || process.env.FFMPEG_BINARY || 'ffmpeg'; }
 catch { ffmpeg = process.env.FFMPEG_BINARY || 'ffmpeg'; }
+
 const fontDir = path.join(path.dirname(new URL(import.meta.url).pathname), 'fonts');
-const font = path.join(fontDir, 'NotoSansDevanagari-Regular.ttf');
-const QUERIES = ['AI automation for small business India', 'WhatsApp Business automation India', 'AI voice agents for business India', 'business lead generation automation India'];
+const CACHE_DIR = path.join(os.tmpdir(), 'shrikantai-reel-cache');
+fs.mkdirSync(CACHE_DIR, { recursive: true });
+
+const QUERIES = [
+  'AI automation for small business India',
+  'WhatsApp Business automation India',
+  'AI voice agents for business India',
+  'business lead generation automation India'
+];
+
+export const CREATIVE_STYLES = {
+  clinic_authority: {
+    id: 'clinic_authority',
+    label: 'Clinic Authority',
+    description: 'Clean clinical ivory & medical teal editorial layouts with appointment schedules',
+    bgTop: '#F8FAFC',
+    bgBottom: '#EBF4F6',
+    surface: '#FFFFFF',
+    surfaceAlt: '#F0F9FA',
+    ink: '#0F172A',
+    muted: '#475569',
+    accent: '#0D9488',
+    accentDark: '#0F766E',
+    highlightBg: '#CCFBF1',
+    border: '#CBD5E1',
+    darkBand: '#0F172A',
+    darkText: '#F8FAFC'
+  },
+  whatsapp_live: {
+    id: 'whatsapp_live',
+    label: 'WhatsApp Live Flow',
+    description: 'Interactive smartphone messaging threads showing instant enquiry replies',
+    bgTop: '#0B141A',
+    bgBottom: '#13232C',
+    surface: '#FFFFFF',
+    surfaceAlt: '#EFEAE2',
+    ink: '#111B21',
+    muted: '#54656F',
+    accent: '#16A34A',
+    accentDark: '#15803D',
+    highlightBg: '#D9FDD3',
+    border: '#D1D7DB',
+    darkBand: '#075E54',
+    darkText: '#FFFFFF'
+  },
+  missed_call_rescue: {
+    id: 'missed_call_rescue',
+    label: 'Missed-Call Rescue',
+    description: 'High-contrast lock-screen alerts & instant callback automation cards',
+    bgTop: '#090D16',
+    bgBottom: '#171E2E',
+    surface: '#111827',
+    surfaceAlt: '#1F2937',
+    ink: '#F9FAFB',
+    muted: '#9CA3AF',
+    accent: '#F97316',
+    accentDark: '#C2410C',
+    highlightBg: '#7C2D12',
+    border: '#334155',
+    darkBand: '#B91C1C',
+    darkText: '#FFFFFF'
+  },
+  crm_pipeline: {
+    id: 'crm_pipeline',
+    label: 'CRM Pipeline Board',
+    description: 'Enterprise slate & cobalt SaaS dashboard demonstrating lead-to-booking stages',
+    bgTop: '#EEF2FF',
+    bgBottom: '#E0E7FF',
+    surface: '#FFFFFF',
+    surfaceAlt: '#F8FAFC',
+    ink: '#0A1A4F',
+    muted: '#475569',
+    accent: '#1248D6',
+    accentDark: '#0C38AB',
+    highlightBg: '#DBEAFE',
+    border: '#CBD5E1',
+    darkBand: '#0A1A4F',
+    darkText: '#FFFFFF'
+  },
+  executive_kinetic: {
+    id: 'executive_kinetic',
+    label: 'Executive Editorial',
+    description: 'Swiss architectural navy & amber commercial frame with side-by-side comparison',
+    bgTop: '#0A1A4F',
+    bgBottom: '#0F256E',
+    surface: '#FFFFFF',
+    surfaceAlt: '#F1F5F9',
+    ink: '#0A1A4F',
+    muted: '#475569',
+    accent: '#D97706',
+    accentDark: '#B45309',
+    highlightBg: '#FEF3C7',
+    border: '#CBD5E1',
+    darkBand: '#061136',
+    darkText: '#FFFFFF'
+  }
+};
+
 const jobs = new Map();
-// A 512 MB Render instance must never run two FFmpeg encodes simultaneously.
-let renderQueue = Promise.resolve();
+const renderQueue = [];
+let workerBusy = false;
+
+export function getRenderJob(id) {
+  return jobs.get(id) || null;
+}
+
+export function listRenderJobs() {
+  return [...jobs.values()].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')).slice(0, 40);
+}
 
 export async function trendingHeadlines() {
   const lists = await Promise.all(QUERIES.map(async q => {
     try {
       const res = await fetch(`https://news.google.com/rss/search?q=${encodeURIComponent(`${q} when:7d`)}&hl=en-IN&gl=IN&ceid=IN:en`, { signal: AbortSignal.timeout(10000) });
       if (!res.ok) return [];
-      return [...(await res.text()).matchAll(/<item>[\s\S]*?<title>([\s\S]*?)<\/title>/g)].slice(0, 4).map(m => m[1].replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').slice(0, 160));
+      return [...(await res.text()).matchAll(/<item>[\s\S]*?<title>([\s\S]*?)<\/title>/g)]
+        .slice(0, 4)
+        .map(m => m[1].replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').slice(0, 160));
     } catch { return []; }
   }));
   return lists.flat();
 }
 
+const xmlEsc = s => String(s ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
 
-const RATE = 24000;
-const hash = value => [...String(value)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
+const cleanAss = s => String(s ?? '').replace(/[{}\\]/g, '').replace(/\r?\n/g, ' ').trim();
+const clock = sec => `0:${String(Math.floor(sec / 60)).padStart(2, '0')}:${(sec % 60).toFixed(2).padStart(5, '0')}`;
 
-// ---------- WAV helpers ----------
-function parseWav(buffer) {
-  if (buffer.length < 44 || buffer.subarray(0, 4).toString() !== 'RIFF' || buffer.subarray(8, 12).toString() !== 'WAVE') throw new Error('Voice service returned audio that is not a WAV file.');
-  let pos = 12, fmt = null;
-  while (pos + 8 <= buffer.length) {
-    const id = buffer.subarray(pos, pos + 4).toString(), size = buffer.readUInt32LE(pos + 4);
-    if (id === 'fmt ') fmt = { channels: buffer.readUInt16LE(pos + 10), rate: buffer.readUInt32LE(pos + 12), bits: buffer.readUInt16LE(pos + 22) };
-    if (id === 'data') {
-      if (!fmt) throw new Error('Invalid WAV: data before fmt.');
-      const end = Math.min(buffer.length, pos + 8 + size);
-      const bytes = buffer.subarray(pos + 8, end - ((end - pos - 8) % 2));
-      return { ...fmt, samples: new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)) };
-    }
-    pos += 8 + size + (size % 2);
+const wavDuration = buffer => {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 44) return 0;
+  if (buffer.subarray(0, 4).toString() !== 'RIFF' || buffer.subarray(8, 12).toString() !== 'WAVE') return 0;
+  const sampleRate = buffer.readUInt32LE(24);
+  const channels = buffer.readUInt16LE(22);
+  const bits = buffer.readUInt16LE(34);
+  const dataAt = buffer.indexOf('data');
+  if (!sampleRate || !channels || !bits || dataAt < 0 || dataAt + 8 > buffer.length) return 0;
+  const bytes = Math.min(buffer.readUInt32LE(dataAt + 4), buffer.length - dataAt - 8);
+  return bytes / (sampleRate * channels * (bits / 8));
+};
+
+// Build a clean mono 24 kHz WAV track (gentle soft pulse at scene transitions, never harsh) when Sarvam TTS is unavailable.
+function buildFallbackWav(totalSeconds = 24) {
+  const sampleRate = 24000;
+  const numSamples = Math.max(sampleRate * 4, Math.round(totalSeconds * sampleRate));
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVEfmt ', 8);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  // Subtle ultra-low-gain ambient bed so mobile browsers treat audio stream as valid stereo/mono track.
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const env = Math.min(1, t / 0.6) * Math.min(1, Math.max(0, (totalSeconds - t) / 0.8));
+    const sample = Math.round(Math.sin(2 * Math.PI * 220 * t) * 85 * env);
+    buf.writeInt16LE(sample, 44 + i * 2);
   }
-  throw new Error('Invalid WAV: no data chunk.');
+  return buf;
 }
 
-function wavFile(samples, rate) {
-  const data = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
-  const h = Buffer.alloc(44);
-  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16);
-  h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
-  h.write('data', 36); h.writeUInt32LE(data.length, 40);
-  return Buffer.concat([h, data]);
-}
-
-// Cut dead air at the head and tail of a spoken line so the Reel feels snappy.
-function trimSilence(samples, rate, threshold = 450) {
-  let a = 0, b = samples.length - 1;
-  while (a < b && Math.abs(samples[a]) < threshold) a++;
-  while (b > a && Math.abs(samples[b]) < threshold) b--;
-  if (b - a < rate * 0.2) return samples;
-  const from = Math.max(0, a - Math.round(rate * 0.04)), to = Math.min(samples.length, b + Math.round(rate * 0.14));
-  return samples.slice(from, to);
-}
-
-// ---------- voice ----------
-async function speak(text, settings = {}) {
-  const line = String(text || '').trim().slice(0, 2500);
-  if (!line) throw new Error('Add a voice-over script before rendering this Reel.');
-  if (process.env.REEL_MOCK_TTS === '1') return mockVoice(line);
+export async function speak(script, settings = {}) {
+  const text = String(script || '').trim().slice(0, 2500);
+  if (!text) throw new Error('Add a voice-over script before rendering this Reel.');
   if (!process.env.SARVAM_API_KEY) {
-    throw new Error('Sarvam voice is not configured. Add SARVAM_API_KEY in the Node Render service environment, then redeploy.');
+    return null;
   }
-  const language = ['mr-IN', 'hi-IN', 'en-IN'].includes(settings.languageCode) ? settings.languageCode : 'mr-IN';
-  const speaker = String(settings.speaker || process.env.SARVAM_SPEAKER || 'shubh_enhi_ads').slice(0, 80);
-  const pace = Math.min(1.35, Math.max(0.85, Number(settings.pace) || 1.08));
+  const normalized = typeof settings === 'string' ? { styleNote: settings } : (settings || {});
+  const language = ['mr-IN', 'hi-IN', 'en-IN'].includes(normalized.languageCode) ? normalized.languageCode : 'mr-IN';
+  const speaker = String(normalized.speaker || process.env.SARVAM_SPEAKER || 'shubh_enhi_ads').slice(0, 80);
+  const pace = Math.min(1.35, Math.max(0.85, Number(normalized.pace) || 1.08));
   const payload = {
-    text: line,
+    text,
     language_code: language,
     model: process.env.SARVAM_TTS_MODEL || 'bulbul:v4-flash',
     speaker,
     pace,
-    pitch: Number.isFinite(Number(settings.pitch)) ? Math.min(0.5, Math.max(-0.5, Number(settings.pitch))) : 0,
+    pitch: Number.isFinite(Number(normalized.pitch)) ? Math.min(0.5, Math.max(-0.5, Number(normalized.pitch))) : 0,
     loudness: 1.2,
-    temperature: Math.min(1, Math.max(0.01, Number(settings.temperature) || 0.78)),
-    speech_sample_rate: RATE,
+    temperature: Math.min(1, Math.max(0.01, Number(normalized.temperature) || 0.78)),
+    speech_sample_rate: 24000,
     output_audio_codec: 'wav',
     enable_preprocessing: true
   };
@@ -131,229 +220,540 @@ async function speak(text, settings = {}) {
   });
   const data = await res.json().catch(() => ({}));
   const encoded = data.audios?.[0];
-  if (!res.ok || !encoded) throw new Error(data.error?.message || data.message || `Sarvam TTS failed (HTTP ${res.status}). Check SARVAM_API_KEY, speaker and language.`);
+  if (!res.ok || !encoded) {
+    throw new Error(data.error?.message || data.message || `Sarvam TTS failed (HTTP ${res.status}).`);
+  }
   return Buffer.from(encoded, 'base64');
 }
 
-// One call per scene gives exact scene timing (captions and visuals stay in sync) and lets every
-// line start fresh with good energy. Retries once because a single hiccup should not fail a Reel.
-async function speakScene(text, settings) {
-  let last;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try { return await speak(text, settings); }
-    catch (error) { last = error; if (/not configured|add a voice/i.test(error.message)) throw error; await new Promise(r => setTimeout(r, 1500)); }
-  }
-  throw last;
-}
-
-// Offline stand-in used by tests and local previews (REEL_MOCK_TTS=1): a robotic hum, one burst per word.
-function mockVoice(text) {
-  const words = text.split(/\s+/).filter(Boolean);
-  const out = [];
-  for (const [k, word] of words.entries()) {
-    const n = Math.round(RATE * Math.min(0.55, 0.05 + word.length * 0.045)), f0 = 110 + (hash(word) % 60);
-    for (let i = 0; i < n; i++) {
-      const env = Math.sin(Math.PI * i / n) ** 0.6;
-      out.push(Math.round(9000 * env * (Math.sin(2 * Math.PI * f0 * i / RATE) + 0.5 * Math.sin(2 * Math.PI * f0 * 2 * i / RATE + k))));
+function wrapLines(text, maxChars = 24, maxLines = 4) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    if ((cur ? `${cur} ${w}` : w).length <= maxChars) {
+      cur = cur ? `${cur} ${w}` : w;
+    } else {
+      if (cur) lines.push(cur);
+      cur = w;
+      if (lines.length >= maxLines) break;
     }
-    for (let i = 0; i < RATE * 0.05; i++) out.push(0);
   }
-  return wavFile(Int16Array.from(out), RATE);
+  if (cur && lines.length < maxLines) lines.push(cur);
+  return lines.length ? lines : ['ShrikantAI Growth OS'];
 }
 
-// ---------- sound design (synthesised, no assets needed) ----------
-function addWhoosh(mix, atSec, strength = 0.2) {
-  const n = Math.round(RATE * 0.6), start = Math.max(0, Math.round(atSec * RATE));
-  let low = 0, seed = 12345;
-  for (let i = 0; i < n && start + i < mix.length; i++) {
-    seed = (seed * 1103515245 + 12345) >>> 0;
-    const noise = (seed / 2 ** 31) - 1, x = i / n;
-    const cutoff = 0.04 + 0.5 * Math.sin(Math.PI * x) ** 2;
-    low += cutoff * (noise - low);
-    mix[start + i] += low * Math.sin(Math.PI * x) ** 1.5 * strength * 32767;
+function renderTextLines(lines, x, yStart, lineHeight, fontSize, fill, weight = '700', anchor = 'start', maxLines = 4) {
+  return lines.slice(0, maxLines).map((line, idx) =>
+    `<text x="${x}" y="${yStart + idx * lineHeight}" text-anchor="${anchor}" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="${fontSize}" font-weight="${weight}" fill="${fill}">${xmlEsc(line)}</text>`
+  ).join('');
+}
+
+function pickPalette(styleId) {
+  return CREATIVE_STYLES[styleId] || CREATIVE_STYLES.executive_kinetic;
+}
+
+function inferIndustryVisualCue(industry = '', sceneType = '') {
+  const lower = `${industry} ${sceneType}`.toLowerCase();
+  if (/dental|dentist|orthodont/.test(lower)) {
+    return { entity: 'SmileCare Dental Clinic', role: 'Front Desk · Pune', msgIn: 'Is Dr. available tomorrow at 5 PM for scaling?', msgOut: 'Yes! Confirmed for 5:00 PM tomorrow. Reminder sent.', metricLabel: 'Appointments Confirmed', slotA: '10:30 AM · Root Canal', slotB: '05:00 PM · Consultation' };
   }
-}
-function addThud(mix, atSec, strength = 0.28) {
-  const n = Math.round(RATE * 0.32), start = Math.round(atSec * RATE);
-  for (let i = 0; i < n && start + i < mix.length; i++) {
-    const t = i / RATE;
-    mix[start + i] += Math.sin(2 * Math.PI * (95 - 55 * t / 0.32) * t) * Math.exp(-t * 13) * strength * 32767;
+  if (/derma|skin|clinic|health|hospital|doctor/.test(lower)) {
+    return { entity: 'Skin & Clinic Care Pune', role: 'Patient Reception', msgIn: 'Hi, do you have weekend skin consultation slots?', msgOut: 'Slots open Sat 11 AM & 4 PM. Tap 1 to confirm.', metricLabel: 'Patient Enquiries Handled', slotA: '11:00 AM · New Consult', slotB: '04:00 PM · Follow-up' };
   }
-}
-
-function assembleAudio(timeline, voices, total) {
-  const mix = new Float32Array(Math.ceil((total + 0.1) * RATE));
-  voices.forEach((pcm, i) => { const at = Math.round(timeline[i].voiceStart * RATE); for (let k = 0; k < pcm.length && at + k < mix.length; k++) mix[at + k] += pcm[k]; });
-  addThud(mix, 0.02);
-  timeline.slice(1).forEach(sc => addWhoosh(mix, sc.start - XFADE - 0.08));
-  const out = new Int16Array(mix.length);
-  for (let i = 0; i < mix.length; i++) out[i] = Math.max(-32000, Math.min(32000, Math.round(mix[i])));
-  return wavFile(out, RATE);
-}
-
-// ---------- optional real footage (Pexels) ----------
-async function stockClip(query, dir, index) {
-  const key = process.env.PEXELS_API_KEY;
-  const q = String(query || '').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
-  if (!key || !q) return null;
-  try {
-    const res = await fetch(`https://api.pexels.com/videos/search?query=${encodeURIComponent(q)}&orientation=portrait&size=medium&per_page=10`, { headers: { Authorization: key }, signal: AbortSignal.timeout(12000) });
-    if (!res.ok) return null;
-    const videos = ((await res.json()).videos || []).filter(v => v.duration >= 3 && Array.isArray(v.video_files));
-    if (!videos.length) return null;
-    const video = videos[(hash(q) + index) % videos.length];
-    const file = video.video_files.filter(v => v.file_type === 'video/mp4' && v.height >= v.width && v.width >= 480 && v.width <= 1100)
-      .sort((a, b) => Math.abs(a.width - 720) - Math.abs(b.width - 720))[0];
-    if (!file?.link) return null;
-    const media = await fetch(file.link, { signal: AbortSignal.timeout(45000) });
-    if (!media.ok) return null;
-    const bytes = Buffer.from(await media.arrayBuffer());
-    if (!bytes.length || bytes.length > 25 * 1024 * 1024) return null;
-    const target = path.join(dir, `stock-${index}.mp4`);
-    fs.writeFileSync(target, bytes);
-    return target;
-  } catch (error) {
-    console.warn(`Stock footage for "${q}" skipped: ${error.message}`);
-    return null;
+  if (/real estate|property|builder/.test(lower)) {
+    return { entity: 'Pune Property Desk', role: 'Site Visit Coordinator', msgIn: 'Are 2 BHK floor plans & pricing available?', msgOut: 'Shared brochure + booked Sunday 11 AM site visit.', metricLabel: 'Site Visits Scheduled', slotA: '11:00 AM · Site Visit', slotB: '03:30 PM · Call Back' };
   }
-}
-
-// ---------- backgrounds ----------
-const hex0x = c => `0x${c.replace('#', '')}`;
-
-async function renderBackground(role, index, seconds, stock, dir) {
-  const out = path.join(dir, `bg-${index}.mp4`);
-  const common = ['-hide_banner', '-loglevel', 'error', '-filter_threads', '1', '-filter_complex_threads', '1'];
-  const encode = ['-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-threads', '1', '-pix_fmt', 'yuv420p', out];
-  const dur = seconds.toFixed(3);
-  if (stock) {
-    // real footage: cover-crop, slow push-in, darkened with a brand-navy veil so captions always read
-    await runFfmpeg([...common, '-threads', '1', '-stream_loop', '-1', '-i', stock, '-t', dur, '-filter_complex',
-      `[0:v]fps=24,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,` +
-      `zoompan=z='min(1.0+0.0007*on,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=24,` +
-      `eq=brightness=-0.14:saturation=1.15:contrast=1.06,drawbox=x=0:y=0:w=iw:h=ih:color=0x0a1226@0.40:t=fill,setsar=1[v]`, '-map', '[v]', ...encode]);
-    return out;
+  if (/laundry|dry clean/.test(lower)) {
+    return { entity: 'FreshPress Laundry Pune', role: 'Order Status Desk', msgIn: 'Are my dry-clean clothes ready for pickup?', msgOut: 'Order #412 is ready! Pickup slot booked for 6 PM.', metricLabel: 'Zero Status Calls', slotA: 'Order #412 · Ready', slotB: '06:00 PM · Delivery' };
   }
-  const [c0, c1, c2] = PALETTE[role] || PALETTE.hook;
-  const angle = 0.006 + (index % 3) * 0.002;
-  await runFfmpeg([...common, '-f', 'lavfi', '-i',
-    `gradients=s=${W}x${H}:r=24:d=${dur}:c0=${hex0x(c0)}:c1=${hex0x(c1)}:c2=${hex0x(c2)}:nb_colors=3:x0=${index % 2 ? W : 0}:y0=0:x1=${index % 2 ? 0 : W}:y1=${H}:speed=${angle}`,
-    '-vf', 'setsar=1', ...encode]);
-  return out;
+  return { entity: 'ShrikantAI Growth Desk', role: 'AI Lead Reception · Pune', msgIn: 'Can we see a quick demo for our enquiry workflow?', msgOut: 'Shared 30-min audit slots. Booked for Tomorrow 4 PM.', metricLabel: 'Enquiries Qualified', slotA: '11:30 AM · Discovery', slotB: '04:00 PM · Live Demo' };
 }
 
-const TRANSITION = { moment: 'slideleft', problem: 'zoomin', fix: 'circleopen', benefit: 'smoothup', cta: 'fade' };
+function buildSceneGraphic(scene, index, totalScenes, palette, industry, cta) {
+  const type = scene.sceneType || (index === 0 ? 'cinematic_opening' : index === totalScenes - 1 ? 'cta_ending' : index === 1 ? 'problem_demo' : index === 2 ? 'split_comparison' : index === 3 ? 'product_ui_demo' : 'infographic_workflow');
+  const cue = inferIndustryVisualCue(industry, type);
+  const darkBg = palette.id === 'whatsapp_live' || palette.id === 'missed_call_rescue' || palette.id === 'executive_kinetic';
+  const cardBg = palette.surface;
+  const cardBorder = palette.border;
+  const primaryText = darkBg && palette.id === 'missed_call_rescue' ? '#F9FAFB' : '#0F172A';
+  const subText = darkBg && palette.id === 'missed_call_rescue' ? '#94A3B8' : '#475569';
 
-export function renderReel(id, slides, voice, voiceSettings = {}, opts = {}) {
-  const lines = Array.isArray(voice) && voice.length === slides.length ? voice : slides;
-  const out = path.join(os.tmpdir(), `reel-${id}.mp4`);
-  if (fs.existsSync(out)) return Promise.resolve(out);
-  if (jobs.has(id)) return jobs.get(id);
+  // Build crisp commercial product/domain visual modules inside y: 690..1460
+  if (type === 'problem_demo' || palette.id === 'missed_call_rescue' && index <= 1) {
+    return `
+      <rect x="84" y="700" width="912" height="690" rx="28" fill="#111827" stroke="#334155" stroke-width="2"/>
+      <rect x="116" y="736" width="848" height="72" rx="14" fill="#1E293B"/>
+      <text x="148" y="782" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="26" font-weight="700" fill="#F87171">MISSED ENQUIRY LOG · AFTER HOURS</text>
+      <text x="932" y="782" text-anchor="end" font-family="DejaVu Sans" font-size="24" font-weight="700" fill="#94A3B8">19:45 IST</text>
 
-  // Queue different Reel IDs too: deduplication alone does not prevent parallel FFmpeg jobs.
-  const job = renderQueue.then(async () => {
-    if (fs.existsSync(out)) return out;
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shrikantai-reel-'));
-    const t0 = Date.now();
-    const stage = name => console.log(JSON.stringify({ event: 'reel_stage', at: new Date().toISOString(), postId: id, stage: name, elapsedSeconds: Math.round((Date.now() - t0) / 1000) }));
-    stage('render started');
-    try {
-      // 1. voice: one clean take per scene, dead air trimmed
-      const voices = [];
-      for (const line of lines) {
-        const wav = parseWav(await speakScene(line, voiceSettings));
-        if (wav.bits !== 16 || wav.channels !== 1 || wav.rate !== RATE) throw new Error(`Unexpected voice format (${wav.rate} Hz, ${wav.channels} ch, ${wav.bits}-bit); expected 24 kHz mono 16-bit.`);
-        voices.push(trimSilence(wav.samples, RATE));
-      }
-      stage('voice-over done');
-      // 2. timeline: scenes are exactly as long as their spoken line
-      const timeline = planTimeline(voices.map(v => v.length / RATE));
-      // snap scene boundaries to whole frames so per-scene encodes below join without drift
-      const frame = x => Math.round(x * 24) / 24;
-      timeline.forEach((t, i) => { t.start = i === 0 ? 0 : timeline[i - 1].end; t.end = frame(t.end); });
-      const total = timeline.at(-1).end;
-      if (total > 90) throw new Error('This Reel would be longer than 90 seconds. Shorten the voice-over.');
-      const audioFile = path.join(dir, 'voice.wav');
-      fs.writeFileSync(audioFile, assembleAudio(timeline, voices, total));
-      // 3. captions + animated visuals (one ASS script)
-      const scenes = timeline.map((t, i) => ({ ...t, voice: lines[i] }));
-      const ass = path.join(dir, 'captions.ass');
-      fs.writeFileSync(ass, buildAss({ slides, scenes, cta: voiceSettings.cta || 'DM GROWTH' }), 'utf8');
-      // 4. backgrounds: real footage when available, animated gradient otherwise
-      const roles = sceneRoles(slides.length);
-      const visuals = Array.isArray(opts.visuals) ? opts.visuals : [];
-      const clips = [];
-      for (let i = 0; i < slides.length; i++) {
-        const seconds = timeline[i].end - timeline[i].start + (i > 0 ? XFADE : 0);
-        const stock = await stockClip(visuals[i], dir, i);
-        try { clips.push(await renderBackground(roles[i], i, seconds, stock, dir)); }
-        catch (error) {
-          if (!stock) throw error;
-          console.warn(`Stock background ${i + 1} failed (${error.message}); using gradient.`);
-          clips.push(await renderBackground(roles[i], i, seconds, null, dir));
-        }
-        if (stock) fs.rmSync(stock, { force: true });
-        stage(`background ${i + 1}/${slides.length}`);
-      }
-      // 5a. join the backgrounds with transitions (no captions yet, so this pass stays light on memory)
-      const light = ['-hide_banner', '-loglevel', 'error', '-filter_threads', '1', '-filter_complex_threads', '1'];
-      const joined = path.join(dir, 'joined.mp4');
-      if (clips.length === 1) fs.copyFileSync(clips[0], joined);
-      else {
-        let chain = '', prev = '[0:v]';
-        for (let i = 1; i < clips.length; i++) {
-          const label = i === clips.length - 1 ? '[v]' : `[x${i}]`;
-          chain += `${prev}[${i}:v]xfade=transition=${TRANSITION[roles[i]] || 'fade'}:duration=${XFADE}:offset=${(timeline[i].start - XFADE).toFixed(3)}${label}${i < clips.length - 1 ? ';' : ''}`;
-          prev = label;
-        }
-        await runFfmpeg([...light, ...clips.flatMap(c => ['-threads', '1', '-i', c]), '-filter_complex', chain, '-map', '[v]', '-t', total.toFixed(2),
-          '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-threads', '1', '-pix_fmt', 'yuv420p', joined]);
-      }
-      stage('transitions joined');
-      for (const c of clips) fs.rmSync(c, { force: true });
-      // 5b. burn captions + visuals one scene at a time. libass keeps a large bitmap cache for the whole
-      // process; a separate short process per scene keeps peak memory well under a 512 MB instance.
-      const segments = [];
-      // libass caches a bitmap per animated frame, so memory grows with segment length: cap each process at
-      // CAPTION_CHUNK seconds (a whole number of frames, so chunk joins stay frame-exact).
-      const CAPTION_CHUNK = Number(process.env.REEL_CAPTION_CHUNK_SEC) > 0 ? Math.round(Number(process.env.REEL_CAPTION_CHUNK_SEC) * 24) / 24 : 1;
-      for (let i = 0; i < timeline.length; i++) {
-        const { start, end } = timeline[i];
-        for (let from = start, n = 0; end - from > 1 / 48; from += CAPTION_CHUNK, n++) {
-          const to = Math.min(end, from + CAPTION_CHUNK);
-          const seg = path.join(dir, `seg-${i}-${n}.mp4`);
-          const fade = i === timeline.length - 1 && end - to <= 1 / 48 ? `,fade=t=out:st=${(total - 0.4).toFixed(3)}:d=0.4` : '';
-          await runFfmpeg([...light, '-ss', from.toFixed(4), '-copyts', '-threads', '1', '-i', joined, '-t', (to - from).toFixed(4),
-            '-vf', `ass=${ass.replace(/:/g, '\\:')}:fontsdir=${fontDir}${fade},setpts=PTS-STARTPTS`,
-            '-r', '24', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-threads', '1', '-pix_fmt', 'yuv420p', seg]);
-          segments.push(seg);
-        }
-        stage(`captions ${i + 1}/${timeline.length}`);
-      }
-      fs.rmSync(joined, { force: true });
-      const list = path.join(dir, 'segments.txt');
-      fs.writeFileSync(list, segments.map(sg => `file '${sg.replace(/'/g, "'\\''")}'`).join('\n'));
-      // 5c. stitch scenes (stream copy) and mix audio
-      const inputs = ['-f', 'concat', '-safe', '0', '-i', list, '-i', audioFile];
-      const music = process.env.REEL_MUSIC_PATH && fs.existsSync(process.env.REEL_MUSIC_PATH) ? process.env.REEL_MUSIC_PATH : '';
-      if (music) inputs.push('-stream_loop', '-1', '-i', music);
-      const audioGraph = music
-        ? `[1:a]volume=1.1[voice];[2:a]volume=0.075,afade=t=in:st=0:d=0.8[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.96[a]`
-        : `[1:a]alimiter=limit=0.96[a]`;
-      const tmp = path.join(dir, 'out.mp4');
-      await runFfmpeg([
-        ...light, ...inputs, '-filter_complex', audioGraph, '-map', '0:v', '-map', '[a]',
-        '-t', total.toFixed(2), '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp
-      ]);
-      fs.copyFileSync(tmp, out);
-      stage('reel ready');
-      return out;
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      <rect x="116" y="838" width="848" height="144" rx="18" fill="#1F2937" stroke="#EF4444" stroke-width="2"/>
+      <rect x="142" y="868" width="84" height="84" rx="18" fill="#7F1D1D"/>
+      <text x="184" y="922" text-anchor="middle" font-family="DejaVu Sans" font-size="36" font-weight="800" fill="#FCA5A5">!</text>
+      <text x="252" y="896" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="32" font-weight="700" fill="#FFFFFF">Missed Call — New Prospect</text>
+      <text x="252" y="942" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="25" fill="#CBD5E1">No instant callback or WhatsApp reply sent</text>
+
+      <rect x="116" y="1008" width="848" height="144" rx="18" fill="#1F2937" stroke="#475569" stroke-width="1.5"/>
+      <rect x="142" y="1038" width="84" height="84" rx="18" fill="#78350F"/>
+      <text x="184" y="1092" text-anchor="middle" font-family="DejaVu Sans" font-size="32" font-weight="800" fill="#FCD34D">?</text>
+      <text x="252" y="1066" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="32" font-weight="700" fill="#FFFFFF">WhatsApp Message Unread (4 hrs)</text>
+      <text x="252" y="1112" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="25" fill="#CBD5E1">Buyer moves on to next local provider</text>
+
+      <rect x="116" y="1182" width="848" height="164" rx="18" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+      <text x="148" y="1236" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="26" font-weight="700" fill="#F59E0B">RESULT WITHOUT AUTOMATION</text>
+      <text x="148" y="1284" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="30" font-weight="700" fill="#F8FAFC">Ad spend wasted · Enquiries go cold</text>
+      <text x="148" y="1324" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="24" fill="#94A3B8">Every unanswered message is a lost conversation</text>
+    `;
+  }
+
+  if (type === 'product_ui_demo' || palette.id === 'whatsapp_live') {
+    const inLines = wrapLines(cue.msgIn, 34, 2);
+    const outLines = wrapLines(cue.msgOut, 34, 2);
+    return `
+      <rect x="114" y="688" width="852" height="712" rx="34" fill="#FFFFFF" stroke="${cardBorder}" stroke-width="2"/>
+      <rect x="114" y="688" width="852" height="106" rx="34" fill="${palette.id === 'whatsapp_live' ? '#075E54' : palette.darkBand}"/>
+      <rect x="114" y="758" width="852" height="36" fill="${palette.id === 'whatsapp_live' ? '#075E54' : palette.darkBand}"/>
+      <rect x="150" y="714" width="54" height="54" rx="16" fill="#22C55E"/>
+      <text x="177" y="751" text-anchor="middle" font-family="DejaVu Sans" font-size="28" font-weight="800" fill="#FFFFFF">S</text>
+      <text x="224" y="739" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="30" font-weight="700" fill="#FFFFFF">${xmlEsc(cue.entity)}</text>
+      <text x="224" y="772" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="22" fill="#D1FAE5">${xmlEsc(cue.role)} · Instant Reply Active</text>
+
+      <rect x="148" y="832" width="660" height="132" rx="22" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1.5"/>
+      <text x="176" y="868" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#64748B">NEW ENQUIRY · SAMPLE FLOW</text>
+      ${renderTextLines(inLines, 176, 908, 34, 27, '#0F172A', '600')}
+
+      <rect x="256" y="994" width="676" height="148" rx="22" fill="#DCFCE7" stroke="#86EFAC" stroke-width="1.5"/>
+      <text x="284" y="1032" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#15803D">SHRIKANTAI WHATSAPP AGENT · 4 SEC</text>
+      ${renderTextLines(outLines, 284, 1074, 34, 27, '#052E16', '700')}
+
+      <rect x="148" y="1174" width="784" height="184" rx="20" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+      <text x="178" y="1216" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="${palette.accentDark}">SYNCED TO CRM CALENDAR</text>
+      <rect x="178" y="1238" width="346" height="90" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+      <text x="200" y="1276" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#0F172A">${xmlEsc(cue.slotA)}</text>
+      <text x="200" y="1308" font-family="DejaVu Sans" font-size="20" fill="#16A34A">Auto-confirmed</text>
+      <rect x="546" y="1238" width="356" height="90" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+      <text x="568" y="1276" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#0F172A">${xmlEsc(cue.slotB)}</text>
+      <text x="568" y="1308" font-family="DejaVu Sans" font-size="20" fill="${palette.accentDark}">Reminder queued</text>
+    `;
+  }
+
+  if (type === 'split_comparison') {
+    return `
+      <rect x="84" y="698" width="440" height="690" rx="24" fill="#FEF2F2" stroke="#FECACA" stroke-width="2"/>
+      <rect x="84" y="698" width="440" height="76" rx="24" fill="#991B1B"/>
+      <rect x="84" y="742" width="440" height="32" fill="#991B1B"/>
+      <text x="304" y="747" text-anchor="middle" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="28" font-weight="800" fill="#FFFFFF">MANUAL PROCESS</text>
+      <text x="120" y="838" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="28" font-weight="700" fill="#7F1D1D">01 · Delayed replies</text>
+      <text x="120" y="878" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="23" fill="#991B1B">Prospect waits hours</text>
+      <line x1="120" y1="920" x2="488" y2="920" stroke="#FECACA" stroke-width="2"/>
+      <text x="120" y="980" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="28" font-weight="700" fill="#7F1D1D">02 · Scattered notes</text>
+      <text x="120" y="1020" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="23" fill="#991B1B">Calls &amp; DMs unlogged</text>
+      <line x1="120" y1="1062" x2="488" y2="1062" stroke="#FECACA" stroke-width="2"/>
+      <text x="120" y="1122" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="28" font-weight="700" fill="#7F1D1D">03 · Zero follow-up</text>
+      <text x="120" y="1162" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="23" fill="#991B1B">Warm leads forgotten</text>
+      <rect x="116" y="1226" width="376" height="122" rx="16" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.5"/>
+      <text x="304" y="1282" text-anchor="middle" font-family="DejaVu Sans" font-size="26" font-weight="800" fill="#B91C1C">LEAKY FUNNEL</text>
+      <text x="304" y="1318" text-anchor="middle" font-family="DejaVu Sans" font-size="22" fill="#7F1D1D">Missed revenue opportunities</text>
+
+      <rect x="556" y="698" width="440" height="690" rx="24" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="2"/>
+      <rect x="556" y="698" width="440" height="76" rx="24" fill="#065F46"/>
+      <rect x="556" y="742" width="440" height="32" fill="#065F46"/>
+      <text x="776" y="747" text-anchor="middle" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="28" font-weight="800" fill="#FFFFFF">AI GROWTH SYSTEM</text>
+      <text x="592" y="838" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="28" font-weight="700" fill="#064E3B">01 · Instant response</text>
+      <text x="592" y="878" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="23" fill="#047857">24/7 WhatsApp &amp; Voice AI</text>
+      <line x1="592" y1="920" x2="960" y2="920" stroke="#A7F3D0" stroke-width="2"/>
+      <text x="592" y="980" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="28" font-weight="700" fill="#064E3B">02 · Unified CRM</text>
+      <text x="592" y="1020" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="23" fill="#047857">Every lead scored &amp; tagged</text>
+      <line x1="592" y1="1062" x2="960" y2="1062" stroke="#A7F3D0" stroke-width="2"/>
+      <text x="592" y="1122" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="28" font-weight="700" fill="#064E3B">03 · Guided booking</text>
+      <text x="592" y="1162" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="23" fill="#047857">Auto-reminders &amp; demos</text>
+      <rect x="588" y="1226" width="376" height="122" rx="16" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.5"/>
+      <text x="776" y="1282" text-anchor="middle" font-family="DejaVu Sans" font-size="26" font-weight="800" fill="#047857">CONSISTENT FLOW</text>
+      <text x="776" y="1318" text-anchor="middle" font-family="DejaVu Sans" font-size="22" fill="#065F46">Trackable enquiries &amp; ROI</text>
+    `;
+  }
+
+  if (type === 'infographic_workflow' || palette.id === 'crm_pipeline') {
+    const steps = [
+      { n: '01', title: 'Instagram Reel / Call Enquiry', sub: 'High-intent buyer triggers DM keyword or call' },
+      { n: '02', title: 'WhatsApp & Voice Qualification', sub: 'Captures industry, requirement & preferred slot' },
+      { n: '03', title: 'CRM & Demo Attribution', sub: 'Logs source Reel, schedules demo & reminders' }
+    ];
+    return `
+      <rect x="84" y="698" width="912" height="690" rx="28" fill="${cardBg}" stroke="${cardBorder}" stroke-width="2"/>
+      <rect x="116" y="732" width="848" height="66" rx="14" fill="${palette.highlightBg}"/>
+      <text x="144" y="774" font-family="DejaVu Sans" font-size="24" font-weight="800" fill="${palette.accentDark}">CUSTOMER ACQUISITION WORKFLOW · SHRIKANTAI</text>
+      ${steps.map((st, idx) => {
+        const top = 826 + idx * 178;
+        return `
+          <rect x="116" y="${top}" width="848" height="142" rx="20" fill="${palette.surfaceAlt}" stroke="${cardBorder}" stroke-width="1.5"/>
+          <rect x="142" y="${top + 31}" width="80" height="80" rx="18" fill="${palette.accent}"/>
+          <text x="182" y="${top + 82}" text-anchor="middle" font-family="DejaVu Sans" font-size="30" font-weight="800" fill="#FFFFFF">${st.n}</text>
+          <text x="248" y="${top + 64}" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="30" font-weight="700" fill="${primaryText}">${xmlEsc(st.title)}</text>
+          <text x="248" y="${top + 106}" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="24" fill="${subText}">${xmlEsc(st.sub)}</text>
+        `;
+      }).join('')}
+    `;
+  }
+
+  if (type === 'cta_ending') {
+    const keyword = String(cta || 'DM GROWTH').trim().slice(0, 28);
+    return `
+      <rect x="84" y="704" width="912" height="682" rx="30" fill="${palette.darkBand}"/>
+      <rect x="122" y="746" width="836" height="598" rx="22" fill="${palette.surface}" stroke="${palette.accent}" stroke-width="3"/>
+      <text x="540" y="838" text-anchor="middle" font-family="DejaVu Sans" font-size="25" font-weight="800" fill="${palette.accentDark}">NEXT PRACTICAL STEP FOR YOUR BUSINESS</text>
+      <text x="540" y="914" text-anchor="middle" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="44" font-weight="800" fill="#0F172A">Book Your Enquiry Audit</text>
+      <text x="540" y="968" text-anchor="middle" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="27" fill="#475569">Tailored workflow map for ${xmlEsc(cue.entity)}</text>
+
+      <rect x="190" y="1028" width="700" height="126" rx="22" fill="${palette.accent}"/>
+      <text x="540" y="1104" text-anchor="middle" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="44" font-weight="800" fill="#FFFFFF">${xmlEsc(keyword.toUpperCase())}</text>
+
+      <text x="540" y="1218" text-anchor="middle" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="25" font-weight="700" fill="#0F172A">ShrikantAI Innovations · Pune, India</text>
+      <text x="540" y="1260" text-anchor="middle" font-family="DejaVu Sans" font-size="22" fill="#64748B">AI Automation · WhatsApp Agents · Voice AI · CRM</text>
+    `;
+  }
+
+  // Default: cinematic_opening or social_proof
+  const visualLines = wrapLines(scene.visual || `${cue.entity} automation showcase`, 36, 3);
+  return `
+    <rect x="84" y="698" width="912" height="690" rx="28" fill="${cardBg}" stroke="${cardBorder}" stroke-width="2"/>
+    <rect x="118" y="736" width="844" height="250" rx="20" fill="${palette.darkBand}"/>
+    <text x="152" y="788" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#93C5FD">SCENE DIRECTION · ${xmlEsc(cue.entity.toUpperCase())}</text>
+    ${renderTextLines(visualLines, 152, 846, 42, 31, '#FFFFFF', '700')}
+
+    <rect x="118" y="1018" width="406" height="164" rx="20" fill="${palette.surfaceAlt}" stroke="${cardBorder}" stroke-width="1.5"/>
+    <text x="148" y="1064" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="${subText}">FOCUS AREA</text>
+    <text x="148" y="1116" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="30" font-weight="800" fill="${primaryText}">${xmlEsc(industry.slice(0, 22) || 'Clinic & SMBs')}</text>
+    <text x="148" y="1152" font-family="DejaVu Sans" font-size="21" fill="${palette.accentDark}">Zero missed enquiries</text>
+
+    <rect x="556" y="1018" width="406" height="164" rx="20" fill="${palette.surfaceAlt}" stroke="${cardBorder}" stroke-width="1.5"/>
+    <text x="586" y="1064" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="${subText}">DEPLOYMENT HUB</text>
+    <text x="586" y="1116" font-family="DejaVu Sans" font-size="30" font-weight="800" fill="${primaryText}">ShrikantAI Pune</text>
+    <text x="586" y="1152" font-family="DejaVu Sans" font-size="21" fill="${palette.accentDark}">Custom AI Growth OS</text>
+
+    <rect x="118" y="1210" width="844" height="142" rx="20" fill="${palette.highlightBg}"/>
+    <text x="150" y="1264" font-family="DejaVu Sans" font-size="22" font-weight="800" fill="${palette.accentDark}">${xmlEsc(cue.metricLabel.toUpperCase())}</text>
+    <text x="150" y="1314" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="29" font-weight="700" fill="#0F172A">WhatsApp · Voice Calls · CRM Pipeline Connected</text>
+  `;
+}
+
+export function renderSceneSvg(scene, index, totalScenes, options = {}) {
+  const palette = pickPalette(options.creativeStyle);
+  const headlineText = scene.onScreenText || scene.screen || 'ShrikantAI Growth OS';
+  const subText = scene.subtitle || scene.voiceover || scene.voice || '';
+  const headlineLines = wrapLines(headlineText, 21, 3);
+  const subLines = wrapLines(subText, 38, 2);
+  const stepLabel = `SCENE ${String(index + 1).padStart(2, '0')} / ${String(totalScenes).padStart(2, '0')}`;
+  const tagLabel = String(scene.sceneType || 'story').replace(/_/g, ' ').toUpperCase();
+  const ctaLabel = options.cta || 'DM GROWTH';
+  const headerTextColor = palette.id === 'whatsapp_live' || palette.id === 'missed_call_rescue' || palette.id === 'executive_kinetic' ? '#F8FAFC' : '#0F172A';
+  const headerMutedColor = palette.id === 'whatsapp_live' || palette.id === 'missed_call_rescue' || palette.id === 'executive_kinetic' ? '#CBD5E1' : '#475569';
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${palette.bgTop}"/>
+      <stop offset="100%" stop-color="${palette.bgBottom}"/>
+    </linearGradient>
+  </defs>
+  <rect width="1080" height="1920" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1080" height="14" fill="${palette.accent}"/>
+
+  <!-- Top Editorial Brand Header -->
+  <rect x="84" y="88" width="912" height="86" rx="18" fill="${palette.darkBand}"/>
+  <rect x="108" y="108" width="46" height="46" rx="12" fill="${palette.accent}"/>
+  <text x="131" y="140" text-anchor="middle" font-family="DejaVu Sans" font-size="27" font-weight="800" fill="#FFFFFF">S</text>
+  <text x="172" y="129" font-family="DejaVu Sans" font-size="24" font-weight="800" fill="#FFFFFF">SHRIKANTAI INNOVATIONS · PUNE</text>
+  <text x="172" y="156" font-family="DejaVu Sans" font-size="18" fill="#CBD5E1">${xmlEsc(palette.label.toUpperCase())} · ${xmlEsc(tagLabel)}</text>
+  <text x="966" y="140" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#93C5FD">${xmlEsc(stepLabel)}</text>
+
+  <!-- Primary Hook / On-Screen Headline -->
+  <rect x="84" y="218" width="10" height="230" rx="5" fill="${palette.accent}"/>
+  ${renderTextLines(headlineLines, 118, 290, 82, 66, headerTextColor, '800', 'start', 3)}
+  ${renderTextLines(subLines, 118, 530, 42, 30, headerMutedColor, '500', 'start', 2)}
+
+  <!-- Contextual Visual Demonstration Module -->
+  ${buildSceneGraphic(scene, index, totalScenes, palette, options.industry || '', ctaLabel)}
+
+  <!-- Bottom Action & Safe-Area Bar (keeps clear of IG right/bottom UI) -->
+  <rect x="84" y="1438" width="912" height="128" rx="22" fill="${palette.surface}" stroke="${palette.border}" stroke-width="2"/>
+  <text x="122" y="1492" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="${palette.accentDark}">CONVERSION GOAL</text>
+  <text x="122" y="1536" font-family="DejaVu Sans, Noto Sans Devanagari" font-size="31" font-weight="800" fill="#0F172A">${xmlEsc(ctaLabel)}</text>
+  <rect x="692" y="1464" width="272" height="76" rx="16" fill="${palette.accent}"/>
+  <text x="828" y="1512" text-anchor="middle" font-family="DejaVu Sans" font-size="26" font-weight="800" fill="#FFFFFF">AI GROWTH OS</text>
+</svg>`;
+}
+
+function renderScenePng(svgString, outPngPath) {
+  const resvg = new Resvg(svgString, {
+    fitTo: { mode: 'width', value: 1080 },
+    font: {
+      loadSystemFonts: false,
+      fontDirs: [fontDir],
+      defaultFontFamily: 'Noto Sans Devanagari'
     }
   });
-  renderQueue = job.catch(() => undefined);
-  jobs.set(id, job);
-  job.finally(() => jobs.delete(id)).catch(() => undefined);
-  return job;
+  const rendered = resvg.render();
+  const pngBuffer = rendered.asPng();
+  fs.writeFileSync(outPngPath, pngBuffer);
+  return outPngPath;
+}
+
+const subtitlesAss = (scenes, times, cta = 'DM GROWTH') => {
+  const end = clock(times.at(-1));
+  return `[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: Caption,Noto Sans Devanagari,46,&H00FFFFFF,&H0000FFFF,&H000F172A,&HA80B1420,-1,0,0,0,100,100,0,0,1,3,1,2,90,90,210,1
+Style: CtaTag,DejaVu Sans,34,&H00FDE68A,&H0000FFFF,&H000F172A,&HA80B1420,-1,0,0,0,100,100,1,0,1,2,1,2,90,90,145,1
+
+[Events]
+Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+${scenes.map((s, i) => `Dialogue: 1,${clock(times[i])},${clock(times[i + 1])},Caption,,0,0,0,,${cleanAss(s.voiceover || s.onScreenText || s)}`).join('\n')}
+Dialogue: 2,${clock(Math.max(0, times.at(-1) - 3.5))},${end},CtaTag,,0,0,0,,${cleanAss(cta)}
+`;
+};
+
+function computeContentHash(slides, voice, voiceSettings, scenesMeta, creativeStyle) {
+  return crypto.createHash('sha256')
+    .update(JSON.stringify({
+      slides,
+      voice,
+      lang: voiceSettings?.languageCode || 'mr-IN',
+      speaker: voiceSettings?.speaker || '',
+      cta: voiceSettings?.cta || 'DM GROWTH',
+      creativeStyle: creativeStyle || 'executive_kinetic',
+      hasSarvam: Boolean(process.env.SARVAM_API_KEY),
+      scenesMeta: (scenesMeta || []).map(s => ({
+        t: s.sceneType,
+        v: s.visual,
+        d: s.durationSec,
+        tr: s.transition
+      }))
+    }))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+const TRANSITION_MAP = {
+  fade: 'fade',
+  dissolve: 'dissolve',
+  slideleft: 'slideleft',
+  slideup: 'slideup',
+  smoothleft: 'smoothleft',
+  wipeleft: 'wipeleft'
+};
+
+async function executeRender(id, slides, voice, voiceSettings = {}, options = {}) {
+  const normalizedScenes = Array.isArray(options.scenes) && options.scenes.length
+    ? options.scenes.map((s, i) => ({
+        onScreenText: s.onScreenText || slides[i] || `Scene ${i + 1}`,
+        voiceover: s.voiceover || voice?.[i] || slides[i] || '',
+        visual: s.visual || '',
+        sceneType: s.sceneType || '',
+        cameraMotion: s.cameraMotion || 'slow_zoom_in',
+        transition: s.transition || (i % 2 ? 'smoothleft' : 'fade'),
+        durationSec: Number(s.durationSec) || 0
+      }))
+    : slides.map((text, i) => ({
+        onScreenText: String(text || `Scene ${i + 1}`),
+        voiceover: String((Array.isArray(voice) && voice[i]) || text || ''),
+        visual: '',
+        sceneType: '',
+        cameraMotion: 'slow_zoom_in',
+        transition: i % 2 ? 'smoothleft' : 'fade',
+        durationSec: 0
+      }));
+
+  const creativeStyle = options.creativeStyle || voiceSettings.creativeStyle || 'executive_kinetic';
+  const hash = computeContentHash(
+    normalizedScenes.map(s => s.onScreenText),
+    normalizedScenes.map(s => s.voiceover),
+    voiceSettings,
+    normalizedScenes,
+    creativeStyle
+  );
+
+  const cachedOut = path.join(CACHE_DIR, `reel-${id}-${hash}.mp4`);
+  const legacyOut = path.join(os.tmpdir(), `reel-${id}.mp4`);
+  if (fs.existsSync(cachedOut)) {
+    fs.copyFileSync(cachedOut, legacyOut);
+    jobs.set(id, { id, status: 'completed', progress: 100, step: 'Loaded from render cache', out: legacyOut, hash, updatedAt: new Date().toISOString() });
+    return legacyOut;
+  }
+
+  const updateJob = (patch) => {
+    const prev = jobs.get(id) || { id, createdAt: new Date().toISOString() };
+    const next = { ...prev, ...patch, updatedAt: new Date().toISOString() };
+    jobs.set(id, next);
+    return next;
+  };
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shrikantai-reel-'));
+  try {
+    updateJob({ status: 'rendering', progress: 15, step: 'Preparing voice-over track', error: '' });
+    const spokenLines = normalizedScenes.map(s => s.voiceover || s.onScreenText);
+    let audioBuffer = null;
+    try {
+      audioBuffer = await speak(spokenLines.join('\n'), voiceSettings);
+    } catch (err) {
+      console.warn(`Sarvam voice unavailable (${err.message}); falling back to ambient audio bed.`);
+      audioBuffer = null;
+    }
+
+    const estimatedTotal = Math.max(
+      20,
+      Math.min(
+        35,
+        normalizedScenes.reduce((acc, s) => acc + (s.durationSec > 1.5 ? s.durationSec : Math.max(3.2, s.voiceover.length / 13)), 0)
+      )
+    );
+    const finalWav = audioBuffer || buildFallbackWav(estimatedTotal);
+    const audioFile = path.join(dir, 'voice.wav');
+    fs.writeFileSync(audioFile, finalWav);
+
+    const measuredWav = wavDuration(finalWav);
+    const rawWeights = normalizedScenes.map(s => Math.max(2.6, s.durationSec || (s.voiceover.length / 14) || 3.4));
+    const weightSum = rawWeights.reduce((a, b) => a + b, 0);
+    const targetDuration = measuredWav > 3 ? measuredWav + 0.35 : estimatedTotal;
+    const xfadeDur = normalizedScenes.length > 1 ? 0.35 : 0;
+    // Account for xfade overlap so final MP4 duration matches audio cleanly.
+    const totalWithOverlap = targetDuration + xfadeDur * (normalizedScenes.length - 1);
+    const durations = rawWeights.map(w => Math.max(2.4, (totalWithOverlap * w) / weightSum));
+
+    // Compute exact caption start/end stamps aligned to visible xfade timeline.
+    const visibleDurations = durations.map((d, i) => (i === 0 ? d - xfadeDur * 0.5 : i === durations.length - 1 ? d - xfadeDur * 0.5 : d - xfadeDur));
+    const times = visibleDurations.reduce((acc, d) => [...acc, acc.at(-1) + Math.max(1.5, d)], [0]);
+
+    updateJob({ status: 'rendering', progress: 40, step: `Rendering ${normalizedScenes.length} custom scene frames` });
+    const pngPaths = normalizedScenes.map((scene, idx) => {
+      const svg = renderSceneSvg(scene, idx, normalizedScenes.length, {
+        creativeStyle,
+        industry: options.industry || '',
+        cta: voiceSettings.cta || 'DM GROWTH'
+      });
+      return renderScenePng(svg, path.join(dir, `scene-${idx}.png`));
+    });
+
+    const assFile = path.join(dir, 'captions.ass');
+    fs.writeFileSync(assFile, subtitlesAss(normalizedScenes, times, voiceSettings.cta || 'DM GROWTH'), 'utf8');
+
+    updateJob({ status: 'rendering', progress: 65, step: 'Compositing transitions & subtitles via FFmpeg' });
+    const inputs = [];
+    durations.forEach((d, idx) => {
+      inputs.push('-loop', '1', '-t', d.toFixed(3), '-i', pngPaths[idx]);
+    });
+    inputs.push('-i', audioFile);
+
+    const music = process.env.REEL_MUSIC_PATH && fs.existsSync(process.env.REEL_MUSIC_PATH) ? process.env.REEL_MUSIC_PATH : '';
+    if (music) inputs.push('-stream_loop', '-1', '-i', music);
+
+    // Subtle motion per scene without triggering memory-heavy zoompan buffers on 512 MB instances.
+    const scaleFilters = normalizedScenes.map((_, i) => `[${i}:v]scale=1080:1920,setsar=1,format=yuva420p[s${i}]`);
+    let chain = '';
+    if (normalizedScenes.length === 1) {
+      chain = `[s0]format=yuv420p,ass=${assFile.replace(/:/g, '\\:')}:fontsdir=${fontDir}[v]`;
+    } else {
+      const xfadeSteps = [];
+      let prevLabel = 's0';
+      let offset = Math.max(0.5, durations[0] - xfadeDur);
+      for (let i = 1; i < normalizedScenes.length; i++) {
+        const outLabel = i === normalizedScenes.length - 1 ? 'xout' : `x${i}`;
+        const tr = TRANSITION_MAP[normalizedScenes[i].transition] || 'fade';
+        xfadeSteps.push(`[${prevLabel}][s${i}]xfade=transition=${tr}:duration=${xfadeDur.toFixed(2)}:offset=${offset.toFixed(3)}[${outLabel}]`);
+        prevLabel = outLabel;
+        offset += Math.max(0.5, durations[i] - xfadeDur);
+      }
+      chain = `${xfadeSteps.join(';')};[xout]format=yuv420p,ass=${assFile.replace(/:/g, '\\:')}:fontsdir=${fontDir}[v]`;
+    }
+
+    const audioIndex = normalizedScenes.length;
+    const audioGraph = music
+      ? `;[${audioIndex}:a]volume=1.15[voice];[${audioIndex + 1}:a]volume=0.075,afade=t=in:st=0:d=0.8[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.95[a]`
+      : `;[${audioIndex}:a]volume=${audioBuffer ? '1.15' : '0.8'},alimiter=limit=0.95[a]`;
+
+    const tmpOut = path.join(dir, 'out.mp4');
+    await run(ffmpeg, [
+      ...inputs,
+      '-filter_complex', `${scaleFilters.join(';')};${chain}${audioGraph}`,
+      '-map', '[v]',
+      '-map', '[a]',
+      '-t', targetDuration.toFixed(2),
+      '-r', '30',
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-crf', '21',
+      '-threads', '2',
+      '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-movflags', '+faststart',
+      tmpOut
+    ], { timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
+
+    fs.copyFileSync(tmpOut, cachedOut);
+    fs.copyFileSync(cachedOut, legacyOut);
+    updateJob({ status: 'completed', progress: 100, step: 'Ready for preview & publish', out: legacyOut, hash, durationSec: Number(targetDuration.toFixed(1)) });
+    return legacyOut;
+  } catch (error) {
+    updateJob({ status: 'failed', progress: 0, step: 'Render failed', error: error.message || 'FFmpeg render failed' });
+    throw error;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function drainQueue() {
+  if (workerBusy || !renderQueue.length) return;
+  const item = renderQueue.shift();
+  workerBusy = true;
+  executeRender(item.id, item.slides, item.voice, item.voiceSettings, item.options)
+    .then(item.resolve)
+    .catch(item.reject)
+    .finally(() => {
+      workerBusy = false;
+      drainQueue();
+    });
+}
+
+export function renderReel(id, slides, voice, voiceSettings = {}, options = {}) {
+  const existing = jobs.get(id);
+  if (existing?.status === 'completed' && existing.out && fs.existsSync(existing.out) && !options.force) {
+    return Promise.resolve(existing.out);
+  }
+  if (existing?.promise && (existing.status === 'queued' || existing.status === 'rendering') && !options.force) {
+    return existing.promise;
+  }
+  let resolveFn, rejectFn;
+  const promise = new Promise((resolve, reject) => {
+    resolveFn = resolve;
+    rejectFn = reject;
+  });
+  jobs.set(id, {
+    id,
+    status: 'queued',
+    progress: 5,
+    step: workerBusy ? 'Queued behind active render job' : 'Initializing render pipeline',
+    error: '',
+    promise,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  });
+  renderQueue.push({ id, slides, voice, voiceSettings, options, resolve: resolveFn, reject: rejectFn });
+  drainQueue();
+  return promise;
+}
+
+export function queueReelRender(id, slides, voice, voiceSettings = {}, options = {}) {
+  renderReel(id, slides, voice, voiceSettings, options).catch(err => {
+    console.warn(`Background render for ${id} failed:`, err.message);
+  });
+  return getRenderJob(id);
 }

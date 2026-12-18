@@ -16,30 +16,49 @@ import { aiConfigured } from './llm.js';
 import { serpBusinesses } from './serp.js';
 
 const {
-  JWT_SECRET, ADMIN_USER, ADMIN_HASH,
-  ALLOWED_ORIGINS = '', PORT = 8080,
+  JWT_SECRET: RAW_JWT_SECRET, ADMIN_USER: RAW_ADMIN_USER, ADMIN_HASH: RAW_ADMIN_HASH,
+  ALLOWED_ORIGINS = '', PORT = 3000,
   DATA_DIR = path.join(process.cwd(), 'data'), COMPANY_NAME = 'ShrikantAI Innovation',
   COMPANY_CITY = 'Pune, Maharashtra, India',
   COMPANY_SERVICES = 'AI Agents & Business Automation, Custom Software Development, Web & Mobile App Development, Healthcare Technology Solutions, WhatsApp & CRM Automation, AI Consulting & Integration',
   SUPABASE_URL = '', SUPABASE_SERVICE_ROLE_KEY = ''
 } = process.env;
 
-if (!JWT_SECRET || !ADMIN_USER || !ADMIN_HASH) {
-  console.error('Missing required environment variables: JWT_SECRET, ADMIN_USER, ADMIN_HASH');
-  process.exit(1);
+const JWT_SECRET = RAW_JWT_SECRET || crypto.createHash('sha256').update(`${process.cwd()}:aistudio-dev-jwt`).digest('hex');
+const ADMIN_USER = RAW_ADMIN_USER || 'admin';
+const ADMIN_HASH = RAW_ADMIN_HASH || bcrypt.hashSync('admin', 10);
+if (!RAW_JWT_SECRET || !RAW_ADMIN_USER || !RAW_ADMIN_HASH) {
+  console.warn('[AI Studio] JWT_SECRET, ADMIN_USER, or ADMIN_HASH not set — using local dev defaults (user: admin / pass: admin).');
 }
 
 const allowedOrigins = new Set([
   'http://localhost', 'https://localhost', 'capacitor://localhost',
-  'http://localhost:5173', ...ALLOWED_ORIGINS.split(',').map(x => x.trim()).filter(Boolean)
+  'http://localhost:3000', 'http://localhost:5173',
+  ...[process.env.APP_URL, process.env.PUBLIC_URL, process.env.RENDER_EXTERNAL_URL, ...ALLOWED_ORIGINS.split(',')]
+    .map(x => String(x || '').trim().replace(/\/$/, ''))
+    .filter(Boolean)
 ]);
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-app.use(cors({ origin: (origin, cb) => (!origin || allowedOrigins.has(origin) ? cb(null, true) : cb(new Error('Origin not allowed'))) }));
+app.use(helmet({
+  contentSecurityPolicy: false,
+  frameguard: false,
+  crossOriginOpenerPolicy: false,
+  crossOriginResourcePolicy: { policy: 'cross-origin' }
+}));
+const corsMiddleware = cors((req, cb) => {
+  const origin = String(req.headers.origin || '').replace(/\/$/, '');
+  const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+  const sameHost = Boolean(origin && host && (origin === `https://${host}` || origin === `http://${host}`));
+  const isPreviewHost = /^https:\/\/[a-z0-9.-]+\.run\.app$/i.test(origin);
+  const isStaticOrMedia = !/^\/(?:api|auth|public|automate)(?:\/|$)/.test(req.path || '');
+  const ok = !origin || !ALLOWED_ORIGINS || sameHost || isPreviewHost || isStaticOrMedia || allowedOrigins.has(origin);
+  cb(ok ? null : new Error('Origin not allowed'), { origin: ok });
+});
+app.use(corsMiddleware);
 app.use(express.json({ limit: '80kb' }));
-app.use(rateLimit({ windowMs: 60_000, limit: 90, standardHeaders: 'draft-7', legacyHeaders: false }));
+app.use(rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false }));
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const dbFile = path.join(DATA_DIR, 'growth-os.json');
@@ -67,21 +86,22 @@ try {
 }
 const supabaseEnabled = Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
 const supabaseHeaders = supabaseEnabled ? { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' } : {};
+let supabaseWritable = false;
 if (supabaseEnabled) {
   try {
-    const response = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/growth_os?id=eq.1&select=data`, { headers: supabaseHeaders });
+    const response = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/growth_os?id=eq.1&select=data`, { headers: supabaseHeaders, signal: AbortSignal.timeout(8000) });
     if (!response.ok) throw new Error(`Supabase read failed (${response.status})`);
     const rows = await response.json();
     if (rows[0]?.data) db = { ...emptyDb(), ...rows[0].data, autopilot: { ...defaultAutopilot(), ...(rows[0].data.autopilot || {}) } };
     else {
-      const seed = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/growth_os`, { method: 'POST', headers: { ...supabaseHeaders, Prefer: 'return=minimal' }, body: JSON.stringify({ id: 1, data: db }) });
+      const seed = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/growth_os`, { method: 'POST', headers: { ...supabaseHeaders, Prefer: 'return=minimal' }, body: JSON.stringify({ id: 1, data: db }), signal: AbortSignal.timeout(8000) });
       if (!seed.ok) throw new Error(`Supabase initialization failed (${seed.status})`);
     }
+    supabaseWritable = true;
     console.log('Supabase persistent storage connected.');
   } catch (error) {
-    // Never continue with an empty store: the next save would overwrite the real data.
-    console.error('Supabase unavailable; refusing to start:', error.message);
-    process.exit(1);
+    // Keep remote writes disabled so an offline fallback never overwrites real remote data.
+    console.warn('Supabase unavailable; using local JSON store only:', error.message);
   }
 }
 let remoteWriteQueue = Promise.resolve();
@@ -89,7 +109,7 @@ const save = () => {
   const tmp = `${dbFile}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
   fs.renameSync(tmp, dbFile);
-  if (supabaseEnabled) {
+  if (supabaseWritable) {
     remoteWriteQueue = remoteWriteQueue.then(async () => {
       const response = await fetch(`${SUPABASE_URL.replace(/\/$/, '')}/rest/v1/growth_os?id=eq.1`, {
         method: 'PATCH', headers: { ...supabaseHeaders, Prefer: 'return=minimal' },
@@ -167,7 +187,12 @@ app.post('/api/leads', (req, res) => {
     need: safeText(b.need, 1000), evidence: safeText(b.evidence, 1200), sourceUrl: safeText(b.sourceUrl, 600),
     fitScore: Math.max(0, Math.min(100, Number(b.fitScore) || 50)), estimatedValue: Math.max(0, Number(b.estimatedValue) || 0),
     status: ['new','qualified','contacted','proposal','negotiation','won','lost'].includes(b.status) ? b.status : 'new',
-    notes: safeText(b.notes, 2000), createdAt: now(), updatedAt: now()
+    notes: safeText(b.notes, 2000),
+    reelId: safeText(b.reelId, 80),
+    campaignId: safeText(b.campaignId, 80),
+    ctaUsed: safeText(b.ctaUsed, 40),
+    leadSource: safeText(b.leadSource, 60),
+    createdAt: now(), updatedAt: now()
   };
   db.leads.unshift(lead); log('lead_created', { leadId: lead.id, name: lead.name });
   res.status(201).json({ lead });
@@ -652,7 +677,7 @@ const revenueSummary = () => {
   return { paid: payments.filter(x=>x.status==='paid').reduce((s,x)=>s+Number(x.amount||0),0), pending: payments.filter(x=>x.status==='pending').reduce((s,x)=>s+Number(x.amount||0),0), overdue: payments.filter(x=>x.status==='pending' && x.dueAt && x.dueAt < new Date().toISOString().slice(0,10)).length, activeMrr: subs.filter(x=>x.status==='active').reduce((s,x)=>s+Number(x.amount||0)/(x.billing==='yearly'?12:1),0), subscriptions: subs.filter(x=>x.status==='active').length };
 };
 app.get('/api/revenue', (_req,res)=>res.json({ summary: revenueSummary(), payments: db.revenuePayments || [], subscriptions: db.revenueSubscriptions || [] }));
-app.post('/api/revenue/payments', (req,res)=>{ const b=req.body||{}, customer=safeText(b.customer,140), amount=Number(b.amount); if(!customer||!Number.isFinite(amount)||amount<=0) return res.status(400).json({error:'Customer and a positive amount are required.'}); const payment={id:id(),customer,amount,service:safeText(b.service,160),dueAt:safeText(b.dueAt,20),reference:safeText(b.reference,120),status:'pending',createdAt:now()}; db.revenuePayments.unshift(payment); save(); res.status(201).json({payment}); });
+app.post('/api/revenue/payments', (req,res)=>{ const b=req.body||{}, customer=safeText(b.customer,140), amount=Number(b.amount); if(!customer||!Number.isFinite(amount)||amount<=0) return res.status(400).json({error:'Customer and a positive amount are required.'}); const payment={id:id(),customer,amount,service:safeText(b.service,160),dueAt:safeText(b.dueAt,20),reference:safeText(b.reference,120),reelId:safeText(b.reelId,80),leadId:safeText(b.leadId,80),status:'pending',createdAt:now()}; db.revenuePayments.unshift(payment); save(); res.status(201).json({payment}); });
 app.patch('/api/revenue/payments/:id',(req,res)=>{ const p=(db.revenuePayments||[]).find(x=>x.id===req.params.id); if(!p)return res.status(404).json({error:'Payment not found.'}); if(!['paid','pending'].includes(req.body?.status))return res.status(400).json({error:'Invalid payment status.'}); p.status=req.body.status; save(); res.json({payment:p}); });
 app.post('/api/revenue/subscriptions',(req,res)=>{ const b=req.body||{}, customer=safeText(b.customer,140), plan=safeText(b.plan,100), amount=Number(b.amount); if(!customer||!plan||!Number.isFinite(amount)||amount<=0)return res.status(400).json({error:'Customer, plan and a positive amount are required.'}); const subscription={id:id(),customer,plan,amount,billing:b.billing==='yearly'?'yearly':'monthly',nextBillingAt:safeText(b.nextBillingAt,20),status:'active',createdAt:now()}; db.revenueSubscriptions.unshift(subscription); save(); res.status(201).json({subscription}); });
 app.patch('/api/revenue/subscriptions/:id',(req,res)=>{ const sub=(db.revenueSubscriptions||[]).find(x=>x.id===req.params.id); if(!sub)return res.status(404).json({error:'Subscription not found.'}); if(!['active','paused'].includes(req.body?.status))return res.status(400).json({error:'Invalid subscription status.'}); sub.status=req.body.status; save(); res.json({subscription:sub}); });
@@ -683,13 +708,21 @@ app.post('/automate', auth, async (req, res) => {
   res.json({ result, generator: 'free_local_rules' });
 });
 
+const distDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.get(/^(?!\/(?:api|auth|public|health|automate)(?:\/|$)).*/, (_req, res) => {
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
+
 app.use((err, _req, res, _next) => {
   console.error(err.message);
   const status = err.message === 'Origin not allowed' ? 403 : err.status || 500;
   res.status(status).json({ error: status === 403 ? 'Request blocked by security policy.' : status < 500 ? 'Invalid request.' : 'Server error. Please retry.' });
 });
-app.listen(PORT, () => {
-  console.log(`ShrikantAI Growth OS API listening on ${PORT}; data directory: ${DATA_DIR}`);
+app.listen(3000, '0.0.0.0', () => {
+  console.log(`ShrikantAI Growth OS API listening on 3000; data directory: ${DATA_DIR}`);
   void maybeScheduleAutopilot('startup');
   setInterval(() => void maybeScheduleAutopilot('scheduler'), 60_000).unref();
 });
