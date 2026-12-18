@@ -616,7 +616,7 @@ function footageQueriesFor(scene, idx, industry = '') {
   const pool = HUMAN_QUERIES[scene.sceneType] || HUMAN_QUERIES.cinematic_opening;
   const prefix = (INDUSTRY_PREFIX.find(([re]) => re.test(industry)) || [])[1] || '';
   const pick = pool[Math.floor(Math.random() * pool.length)];
-  return [scene.footageQuery, prefix && `${prefix} ${pick.split(' ').slice(0, 3).join(' ')}`, pick, 'small business owner smartphone']
+  return [scene.footageQuery, pick, prefix && `${prefix} owner ${pick.split(' ').slice(0, 2).join(' ')}`, 'person using smartphone']
     .filter(Boolean).map(q => String(q).slice(0, 80));
 }
 
@@ -654,7 +654,7 @@ async function searchPexels(q) {
   return ((await res.json()).videos || []).filter(v => v.duration >= 4).map(v => {
     const files = (v.video_files || []).filter(f => f.file_type === 'video/mp4' && f.height >= f.width && f.width >= 540).sort((a, b) => a.width - b.width);
     const file = files.find(f => f.width >= 720) || files.at(-1);
-    return file ? { id: `px${v.id}`, link: file.link } : null;
+    return file ? { id: `px${v.id}`, link: file.link, text: String(v.url || '').replace(/[-/]/g, ' ') } : null;
   }).filter(Boolean);
 }
 
@@ -666,7 +666,7 @@ async function searchPixabay(q) {
   if (!res.ok) return [];
   return ((await res.json()).hits || []).filter(h => h.duration >= 4).map(h => {
     const v = h.videos?.medium?.url ? h.videos.medium : (h.videos?.large?.url ? h.videos.large : h.videos?.small);
-    return v?.url ? { id: `pb${h.id}`, link: v.url } : null;
+    return v?.url ? { id: `pb${h.id}`, link: v.url, text: String(h.tags || '') } : null;
   }).filter(Boolean);
 }
 
@@ -677,7 +677,24 @@ async function searchUnsplash(q) {
     headers: { Authorization: `Client-ID ${key}` }, signal: AbortSignal.timeout(12000)
   });
   if (!res.ok) return [];
-  return ((await res.json()).results || []).filter(r => r.urls?.regular).map(r => ({ id: `un${r.id}`, link: r.urls.regular, image: true, ping: r.links?.download_location }));
+  return ((await res.json()).results || []).filter(r => r.urls?.regular).map(r => ({ id: `un${r.id}`, link: r.urls.regular, image: true, ping: r.links?.download_location,
+    text: [r.alt_description, r.description, ...(r.tags || []).map(t => t.title)].filter(Boolean).join(' ') }));
+}
+
+const STOP = new Set(['with', 'and', 'the', 'for', 'looking', 'at', 'in', 'of', 'a', 'on', 'his', 'her']);
+const PEOPLE_RE = /\b(man|men|woman|women|person|people|girl|boy|doctor|nurse|dentist|patient|customer|owner|team|staff|receptionist|child|group|couple|businessman|businesswoman|entrepreneur|worker|colleague|smiling|portrait)\b/i;
+const OBJECTS_ONLY_RE = /\b(logo|icon|illustration|vector|mockup|wallpaper|abstract|texture|3d render)\b/i;
+
+// Relevance of a candidate to the query: matched words, +bonus for people. -1 = reject.
+function relevance(query, c) {
+  if (!c.text) return 0; // provider gave no description: cannot judge, keep neutral
+  if (OBJECTS_ONLY_RE.test(c.text)) return -1;
+  const words = String(query).toLowerCase().split(/\W+/).filter(w => w.length > 2 && !STOP.has(w));
+  const text = c.text.toLowerCase();
+  const hits = words.filter(w => text.includes(w.replace(/(ing|ed|s)$/, ''))).length;
+  const people = PEOPLE_RE.test(c.text);
+  if (!people) return -1;
+  return hits + 1;
 }
 
 async function fetchFootage(queries, dir, idx, used) {
@@ -685,9 +702,13 @@ async function fetchFootage(queries, dir, idx, used) {
   for (const q of queries) {
     for (const search of providers) {
       try {
-        const options = (await search(q)).filter(c => !used.has(c.id));
+        const options = (await search(q)).filter(c => !used.has(c.id))
+          .map(c => ({ c, score: relevance(q, c) })).filter(x => x.score >= 0)
+          .sort((a, b) => b.score - a.score);
         if (!options.length) continue;
-        const pick = options[Math.floor(Math.random() * Math.min(options.length, 8))];
+        // Best-matching candidates only; a little randomness among the top 3 so reels still differ.
+        const top = options.filter(x => x.score >= options[0].score - 1).slice(0, 3);
+        const pick = top[Math.floor(Math.random() * top.length)].c;
         const out = await downloadClip(pick.link, dir, idx, pick.image ? 'jpg' : 'mp4');
         if (out) {
           used.add(pick.id);
