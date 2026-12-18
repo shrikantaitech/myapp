@@ -76,6 +76,8 @@ function FounderWorkspace() {
   const [waLang, setWaLang] = useState<MsgLang>('en');
 
   const [username, setUsername] = useState(''); const [password, setPassword] = useState('');
+  const [authView, setAuthView] = useState<'login' | 'register'>('login');
+  const [regEmail, setRegEmail] = useState(''); const [regPassword, setRegPassword] = useState('');
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null); const [leads, setLeads] = useState<Lead[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]); const [followups, setFollowups] = useState<Followup[]>([]);
@@ -137,6 +139,27 @@ function FounderWorkspace() {
     finally { setBusy(false); }
   };
 
+  const switchAuthView = (view: 'login' | 'register') => { setError(''); setNotice(''); setAuthView(view); };
+
+  const registerAccount = async () => {
+    const email = regEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setError('Enter a valid email address.'); return; }
+    if (regPassword.length < 8) { setError('Password must be at least 8 characters.'); return; }
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const base = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+      const response = await fetch(`${base}/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: regPassword })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Registration failed (${response.status})`);
+      setRegEmail(''); setRegPassword(''); setAuthView('login'); setNotice('Account created. Please sign in.');
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
   const runDiscovery = async () => {
     setBusy(true); setError(''); setNotice(''); setFound([]);
     try {
@@ -193,16 +216,31 @@ function FounderWorkspace() {
           <div className="loginFoot">SHRIKANTAI INNOVATIONS · PUNE, INDIA</div>
         </div>
         <div className="loginPanel">
+          {authView === 'login' ? (
           <div className="loginCard">
             <img className="loginCardLogo" src="/shrikantai-growth-symbol.png" alt="ShrikantAI" />
             <h2>Welcome back</h2>
             <p>Sign in to your ShrikantAI Business Growth workspace.</p>
             {error && <div className="alert error">{error}</div>}
+            {notice && <div className="alert success">{notice}</div>}
             <label>Username<input value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" placeholder="Admin username" /></label>
             <label>Password<input value={password} onChange={e => setPassword(e.target.value)} type="password" autoComplete="current-password" placeholder="Your password" onKeyDown={e => e.key === 'Enter' && signIn()} /></label>
             <button className="primary wide" disabled={busy || !username || !password} onClick={signIn}>{busy ? 'Signing in…' : 'Enter workspace'} <span>↗</span></button>
+            <small>Don't have an account? <a href="#register" style={{ color: '#1f4fd8', fontWeight: 600, textDecoration: 'none' }} onClick={e => { e.preventDefault(); switchAuthView('register'); }}>Register</a></small>
             <small>Access is restricted to authorized workspace administrators.</small>
           </div>
+          ) : (
+          <div className="loginCard">
+            <img className="loginCardLogo" src="/shrikantai-growth-symbol.png" alt="ShrikantAI" />
+            <h2>Create your account</h2>
+            <p>Register with your email and a password.</p>
+            {error && <div className="alert error">{error}</div>}
+            <label>Email<input value={regEmail} onChange={e => setRegEmail(e.target.value)} type="email" autoComplete="email" placeholder="you@example.com" /></label>
+            <label>Password<input value={regPassword} onChange={e => setRegPassword(e.target.value)} type="password" autoComplete="new-password" placeholder="At least 8 characters" onKeyDown={e => e.key === 'Enter' && registerAccount()} /></label>
+            <button className="primary wide" disabled={busy || !regEmail || !regPassword} onClick={registerAccount}>{busy ? 'Creating account…' : 'Register'} <span>↗</span></button>
+            <small>Already have an account? <a href="#login" style={{ color: '#1f4fd8', fontWeight: 600, textDecoration: 'none' }} onClick={e => { e.preventDefault(); switchAuthView('login'); }}>Sign in</a></small>
+          </div>
+          )}
         </div>
       </div>
     );
