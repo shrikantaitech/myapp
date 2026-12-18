@@ -12,6 +12,8 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "@google/genai": "^3.11.1",
+    "@resvg/resvg-js": "^2.6.2",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
     "dejavu-fonts-ttf": "^2.37.3",
