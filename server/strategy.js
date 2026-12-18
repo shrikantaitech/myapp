@@ -473,6 +473,7 @@ Return ONLY valid JSON:
     if (Array.isArray(ps) && ps.length === aiScenes.length && ps.every(x => trim(x?.onScreenText, 120) && trim(x?.voiceover, 400))) {
       ps.forEach((x, i) => { aiScenes[i].onScreenText = x.onScreenText; aiScenes[i].voiceover = x.voiceover; });
       if (trim(polished.data.hook, 160)) aiData.hook = polished.data.hook;
+      console.log(`Marathi/Hindi polish applied via ${polished.provider}/${polished.model}`);
     }
   }
   const rawScenes = validAi ? aiScenes : fallback.scenes;
