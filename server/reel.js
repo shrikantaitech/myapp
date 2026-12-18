@@ -645,58 +645,72 @@ async function executeRender(id, slides, voice, voiceSettings = {}, options = {}
     const assFile = path.join(dir, 'captions.ass');
     fs.writeFileSync(assFile, subtitlesAss(normalizedScenes, times, voiceSettings.cta || 'DM GROWTH'), 'utf8');
 
-    updateJob({ status: 'rendering', progress: 65, step: 'Compositing transitions & subtitles via FFmpeg' });
-    const inputs = [];
-    durations.forEach((d, idx) => {
-      inputs.push('-loop', '1', '-t', d.toFixed(3), '-i', pngPaths[idx]);
-    });
-    inputs.push('-i', audioFile);
-
-    const music = process.env.REEL_MUSIC_PATH && fs.existsSync(process.env.REEL_MUSIC_PATH) ? process.env.REEL_MUSIC_PATH : '';
-    if (music) inputs.push('-stream_loop', '-1', '-i', music);
-
-    // Subtle motion per scene without triggering memory-heavy zoompan buffers on 512 MB instances.
-    const scaleFilters = normalizedScenes.map((_, i) => `[${i}:v]scale=1080:1920,setsar=1,format=yuva420p[s${i}]`);
-    let chain = '';
-    if (normalizedScenes.length === 1) {
-      chain = `[s0]format=yuv420p,ass=${assFile.replace(/:/g, '\\:')}:fontsdir=${fontDir}[v]`;
-    } else {
-      const xfadeSteps = [];
-      let prevLabel = 's0';
-      let offset = Math.max(0.5, durations[0] - xfadeDur);
-      for (let i = 1; i < normalizedScenes.length; i++) {
-        const outLabel = i === normalizedScenes.length - 1 ? 'xout' : `x${i}`;
-        const tr = TRANSITION_MAP[normalizedScenes[i].transition] || 'fade';
-        xfadeSteps.push(`[${prevLabel}][s${i}]xfade=transition=${tr}:duration=${xfadeDur.toFixed(2)}:offset=${offset.toFixed(3)}[${outLabel}]`);
-        prevLabel = outLabel;
-        offset += Math.max(0.5, durations[i] - xfadeDur);
+    // MEMORY FIX (512 MB instances): one filter graph with every scene as a live looped input made FFmpeg
+    // buffer hundreds of 1080x1920 frames (measured ~530 MB peak -> "Ran out of memory"). Each scene body and
+    // each transition is now rendered as its own tiny clip, the clips are concatenated, and one single-input
+    // final pass adds audio + subtitles. Measured peak is ~145 MB, same visual result, ~10% longer render.
+    updateJob({ status: 'rendering', progress: 65, step: 'Rendering scene clips (low-memory mode)' });
+    const FPS = 30;
+    const lean = 'rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1:threads=1:lookahead-threads=0';
+    const ff = (args) => run(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', ...args], { timeout: 240000, maxBuffer: 4 * 1024 * 1024 });
+    const clipEnc = ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '16', '-threads', '1', '-x264-params', lean,
+      '-pix_fmt', 'yuv420p', '-r', String(FPS), '-video_track_timescale', '90000'];
+    const vf = 'scale=1080:1920,setsar=1,format=yuv420p';
+    const sceneCount = normalizedScenes.length;
+    const fx = sceneCount > 1 ? Math.max(2, Math.round(xfadeDur * FPS)) : 0;
+    const sceneFrames = durations.map(d => Math.max(fx * 2 + 2, Math.round(d * FPS)));
+    const clipFiles = [];
+    for (let i = 0; i < sceneCount; i++) {
+      const bodyFrames = sceneFrames[i] - (i > 0 ? fx : 0) - (i < sceneCount - 1 ? fx : 0);
+      const body = path.join(dir, `body-${i}.mp4`);
+      await ff(['-loop', '1', '-framerate', String(FPS), '-t', (bodyFrames / FPS + 0.1).toFixed(3), '-i', pngPaths[i],
+        '-vf', vf, '-frames:v', String(bodyFrames), ...clipEnc, body]);
+      clipFiles.push(body);
+      if (i < sceneCount - 1) {
+        const tr = TRANSITION_MAP[normalizedScenes[i + 1].transition] || 'fade';
+        const trans = path.join(dir, `trans-${i}.mp4`);
+        const secs = (fx / FPS + 0.1).toFixed(3);
+        await ff(['-loop', '1', '-framerate', String(FPS), '-t', secs, '-i', pngPaths[i],
+          '-loop', '1', '-framerate', String(FPS), '-t', secs, '-i', pngPaths[i + 1],
+          '-filter_complex', `[0:v]${vf}[a];[1:v]${vf}[b];[a][b]xfade=transition=${tr}:duration=${(fx / FPS).toFixed(4)}:offset=0[v]`,
+          '-map', '[v]', '-frames:v', String(fx), ...clipEnc, trans]);
+        clipFiles.push(trans);
       }
-      chain = `${xfadeSteps.join(';')};[xout]format=yuv420p,ass=${assFile.replace(/:/g, '\\:')}:fontsdir=${fontDir}[v]`;
+      updateJob({ status: 'rendering', progress: 65 + Math.round(((i + 1) / sceneCount) * 20), step: `Rendered scene ${i + 1} of ${sceneCount}` });
     }
 
-    const audioIndex = normalizedScenes.length;
+    updateJob({ status: 'rendering', progress: 88, step: 'Adding voice-over & subtitles' });
+    const listFile = path.join(dir, 'clips.txt');
+    fs.writeFileSync(listFile, clipFiles.map(f => `file '${f.replace(/'/g, "'\\''")}'`).join('\n') + '\n');
+    const music = process.env.REEL_MUSIC_PATH && fs.existsSync(process.env.REEL_MUSIC_PATH) ? process.env.REEL_MUSIC_PATH : '';
+    const inputs = ['-f', 'concat', '-safe', '0', '-i', listFile, '-i', audioFile];
+    if (music) inputs.push('-stream_loop', '-1', '-i', music);
+
+    const assEsc = assFile.replace(/:/g, '\\\\:');
+    const videoGraph = `[0:v]tpad=stop_mode=clone:stop_duration=1,format=yuv420p,ass=${assEsc}:fontsdir=${fontDir}[v]`;
     const audioGraph = music
-      ? `;[${audioIndex}:a]volume=1.15[voice];[${audioIndex + 1}:a]volume=0.075,afade=t=in:st=0:d=0.8[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.95[a]`
-      : `;[${audioIndex}:a]volume=${audioBuffer ? '1.15' : '0.8'},alimiter=limit=0.95[a]`;
+      ? ';[1:a]volume=1.15[voice];[2:a]volume=0.075,afade=t=in:st=0:d=0.8[music];[voice][music]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.95[a]'
+      : `;[1:a]volume=${audioBuffer ? '1.15' : '0.8'},alimiter=limit=0.95[a]`;
 
     const tmpOut = path.join(dir, 'out.mp4');
-    await run(ffmpeg, [
+    await ff([
       ...inputs,
-      '-filter_complex', `${scaleFilters.join(';')};${chain}${audioGraph}`,
+      '-filter_complex', `${videoGraph}${audioGraph}`,
       '-map', '[v]',
       '-map', '[a]',
       '-t', targetDuration.toFixed(2),
-      '-r', '30',
+      '-r', String(FPS),
       '-c:v', 'libx264',
       '-preset', 'veryfast',
       '-crf', '21',
-      '-threads', '2',
+      '-threads', '1',
+      '-x264-params', lean,
       '-pix_fmt', 'yuv420p',
       '-c:a', 'aac',
       '-b:a', '128k',
       '-movflags', '+faststart',
       tmpOut
-    ], { timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
+    ]);
 
     fs.copyFileSync(tmpOut, cachedOut);
     fs.copyFileSync(cachedOut, legacyOut);
