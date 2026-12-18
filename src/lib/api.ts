@@ -30,6 +30,7 @@ export const login = async (user: string, password: string) => {
   const result = await call<{ token: string; user: string }>('/auth/login', { body: { user, password }, auth: false });
   token = result.token; sessionStorage.setItem(TOKEN_KEY, token); return result;
 };
+export const register = (email: string, password: string) => call<{ ok: boolean; email: string }>('/auth/register', { body: { email, password }, auth: false });
 export const logout = () => { token = ''; sessionStorage.removeItem(TOKEN_KEY); };
 export const isLoggedIn = () => Boolean(token);
 export const getBootstrap = () => call<any>('/api/bootstrap');

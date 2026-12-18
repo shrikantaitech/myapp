@@ -78,7 +78,7 @@ const defaultAutopilot = () => ({
   runs: []
 });
 function servicesPlaceholder() { return process.env.COMPANY_SERVICES?.split(',')[0]?.trim() || 'AI Agents & Business Automation'; }
-const emptyDb = () => ({ leads: [], proposals: [], followups: [], activity: [], rejected: [], social: [], socialEvents: [], outreach: {}, outreachEvents: [], revenuePayments: [], revenueSubscriptions: [], publicEnquiries: [], autopilot: defaultAutopilot() });
+const emptyDb = () => ({ users: [], leads: [], proposals: [], followups: [], activity: [], rejected: [], social: [], socialEvents: [], outreach: {}, outreachEvents: [], revenuePayments: [], revenueSubscriptions: [], publicEnquiries: [], autopilot: defaultAutopilot() });
 let db = emptyDb();
 try {
   if (fs.existsSync(dbFile)) { const loaded = JSON.parse(fs.readFileSync(dbFile, 'utf8')); db = { ...emptyDb(), ...loaded, outreach: loaded.outreach || {}, revenuePayments: loaded.revenuePayments || [], revenueSubscriptions: loaded.revenueSubscriptions || [], publicEnquiries: loaded.publicEnquiries || [], autopilot: { ...defaultAutopilot(), ...(loaded.autopilot || {}) } }; }
@@ -133,12 +133,33 @@ const services = COMPANY_SERVICES.split(',').map(x => x.trim()).filter(Boolean);
 
 app.get('/health', (_req, res) => res.json({ ok: true, service: 'ShrikantAI Growth OS API', timestamp: now(), aiConfigured: aiConfigured(), freeDiscovery: true }));
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const REGISTRATION_OPEN = String(process.env.REGISTRATION_OPEN ?? 'true').toLowerCase() !== 'false';
+
+app.post('/auth/register', rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false }), async (req, res) => {
+  if (!REGISTRATION_OPEN) return res.status(403).json({ error: 'Registration is closed. Contact the workspace owner.' });
+  const email = safeText(req.body?.email, 200).toLowerCase();
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+  if (password.length < 8 || password.length > 200) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  if (email === String(ADMIN_USER).toLowerCase() || db.users.some(u => u.email === email)) return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+  db.users.push({ id: id(), email, hash: await bcrypt.hash(password, 10), createdAt: now() });
+  log('register', { user: email });
+  res.status(201).json({ ok: true, email });
+});
+
 app.post('/auth/login', rateLimit({ windowMs: 15 * 60_000, limit: 8, standardHeaders: 'draft-7', legacyHeaders: false }), async (req, res) => {
   const { user, password } = req.body ?? {};
-  const ok = typeof user === 'string' && typeof password === 'string' && user === ADMIN_USER && await bcrypt.compare(password, ADMIN_HASH);
-  if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
-  log('login', { user: ADMIN_USER });
-  res.json({ token: jwt.sign({ sub: user }, JWT_SECRET, { expiresIn: '12h' }), user });
+  if (typeof user !== 'string' || typeof password !== 'string') return res.status(401).json({ error: 'Invalid credentials' });
+  let who = '';
+  if (user === ADMIN_USER && await bcrypt.compare(password, ADMIN_HASH)) who = ADMIN_USER;
+  else {
+    const account = db.users.find(u => u.email === user.trim().toLowerCase());
+    if (account && await bcrypt.compare(password, account.hash)) who = account.email;
+  }
+  if (!who) return res.status(401).json({ error: 'Invalid credentials' });
+  log('login', { user: who });
+  res.json({ token: jwt.sign({ sub: who }, JWT_SECRET, { expiresIn: '12h' }), user: who });
 });
 
 const auth = (req, res, next) => {

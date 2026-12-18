@@ -1,0 +1,439 @@
+/* ShrikantAI Growth OS - glass login (sign in / register / forgot).
+   Taken from the upgraded design's App.css and scoped under .loginStage
+   so it cannot clash with the other .loginCard styles in this project. */
+@keyframes meshDriftPrimary {
+  0%, 100% { transform: translate3d(-4%, -2%, 0) scale(1); }
+  50% { transform: translate3d(5%, 4%, 0) scale(1.07); }
+}
+
+@keyframes meshDriftSecondary {
+  0%, 100% { transform: translate3d(4%, 3%, 0) scale(1.04); }
+  50% { transform: translate3d(-5%, -4%, 0) scale(0.96); }
+}
+
+@keyframes cardFloat3D {
+  0%, 100% { transform: rotateX(0.8deg) translate3d(0, 0px, 0); }
+  50% { transform: rotateX(0.3deg) translate3d(0, -3px, 0); }
+}
+
+.loginStage {
+  position: relative;
+  min-height: 100dvh;
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  padding: clamp(16px, 3.5vh, 32px) clamp(16px, 3vw, 28px) 20px;
+  background: linear-gradient(155deg, #07090e 0%, #0a0f1c 52%, #0d1629 100%);
+  color: #ffffff;
+  overflow: hidden;
+}
+
+.loginStage .loginMeshBackdrop {
+  position: absolute;
+  inset: -12%;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.loginStage .loginMeshOrb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(88px);
+  will-change: transform;
+}
+
+.loginStage .loginMeshOrbPrimary {
+  width: 64vw;
+  height: 64vw;
+  max-width: 780px;
+  max-height: 780px;
+  top: -18%;
+  left: 10%;
+  background: radial-gradient(circle, rgba(30, 58, 138, 0.36) 0%, rgba(15, 23, 42, 0.14) 55%, transparent 74%);
+  animation: meshDriftPrimary 22s ease-in-out infinite;
+}
+
+.loginStage .loginMeshOrbSecondary {
+  width: 58vw;
+  height: 58vw;
+  max-width: 720px;
+  max-height: 720px;
+  bottom: -22%;
+  right: 8%;
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.22) 0%, rgba(17, 24, 39, 0.12) 56%, transparent 74%);
+  animation: meshDriftSecondary 26s ease-in-out infinite;
+}
+
+.loginStage .loginMeshOrbAccent {
+  width: 44vw;
+  height: 44vw;
+  max-width: 540px;
+  max-height: 540px;
+  top: 26%;
+  left: 34%;
+  background: radial-gradient(circle, rgba(148, 163, 184, 0.11) 0%, rgba(30, 41, 59, 0.05) 55%, transparent 72%);
+  animation: meshDriftPrimary 30s ease-in-out infinite reverse;
+}
+
+.loginStage .loginMeshVignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 45%, transparent 32%, rgba(5, 7, 12, 0.72) 100%),
+    linear-gradient(180deg, rgba(7, 9, 14, 0.22) 0%, rgba(7, 9, 14, 0.56) 100%);
+}
+
+.loginStage .loginCenterWrap {
+  position: relative;
+  z-index: 2;
+  width: min(448px, 100%);
+  display: grid;
+  place-items: center;
+}
+
+.loginStage .loginPerspective {
+  width: 100%;
+}
+
+.loginStage .loginCard {
+  position: relative;
+  width: 100%;
+  display: grid;
+  gap: 12px;
+  padding: 18px clamp(20px, 3vw, 28px) 16px;
+  border-radius: 22px;
+  background: linear-gradient(
+    158deg,
+    rgba(24, 30, 46, 0.72) 0%,
+    rgba(13, 17, 28, 0.78) 54%,
+    rgba(9, 12, 21, 0.84) 100%
+  );
+  backdrop-filter: blur(36px) saturate(145%);
+  -webkit-backdrop-filter: blur(36px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 32px rgba(147, 197, 253, 0.045),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 18px 36px -14px rgba(0, 0, 0, 0.72),
+    0 42px 92px -22px rgba(2, 6, 23, 0.92),
+    0 0 64px -24px rgba(37, 99, 235, 0.24);
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.28s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.24s ease;
+}
+
+.loginStage .loginCard:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 0 36px rgba(147, 197, 253, 0.06),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    0 22px 44px -14px rgba(0, 0, 0, 0.76),
+    0 48px 104px -22px rgba(2, 6, 23, 0.95),
+    0 0 72px -22px rgba(59, 130, 246, 0.28);
+}
+
+.loginStage .loginCardSheen {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(125deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.015) 32%, transparent 56%);
+  pointer-events: none;
+}
+
+.loginStage .loginGlassHeader {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.loginStage .loginLogoMark3D {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.16) 0%, rgba(148, 163, 184, 0.07) 52%, rgba(15, 23, 42, 0.55) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.42),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.35),
+    0 8px 18px -6px rgba(0, 0, 0, 0.65);
+  flex-shrink: 0;
+}
+
+.loginStage .loginLogoMark3D svg {
+  width: 18px;
+  height: 18px;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+}
+
+.loginStage .loginWordmark {
+  font-family: var(--font-display);
+  font-size: 0.98rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: rgba(248, 250, 252, 0.96);
+  white-space: nowrap;
+}
+
+.loginStage .loginCardHead {
+  position: relative;
+  display: grid;
+  gap: 4px;
+}
+
+.loginStage .loginCardHead h1 {
+  font-family: var(--font-display);
+  font-size: clamp(1.45rem, 2.2vw, 1.7rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.14;
+  text-wrap: balance;
+  color: #ffffff;
+}
+
+.loginStage .loginCardHead p {
+  font-size: 0.88rem;
+  color: #94a3b8;
+  line-height: 1.48;
+}
+
+.loginStage .loginAlert {
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 0.85rem;
+  font-weight: 500;
+  background: rgba(185, 28, 28, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  color: #fecaca;
+}
+
+.loginStage .loginFormStack {
+  position: relative;
+  display: grid;
+  gap: 11px;
+}
+
+.loginStage .loginFieldLabel {
+  display: grid;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.005em;
+  color: #cbd5e1;
+}
+
+.loginStage .loginFieldDepth {
+  position: relative;
+  border-radius: 11px;
+  box-shadow:
+    0 10px 22px -12px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.loginStage .loginPasswordWrap {
+  display: flex;
+  align-items: center;
+}
+
+.loginStage .loginInput {
+  width: 100%;
+  min-height: 43px;
+  padding: 9px 14px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: linear-gradient(180deg, rgba(22, 28, 43, 0.88) 0%, rgba(14, 18, 29, 0.92) 100%);
+  color: #f8fafc;
+  font-size: 0.935rem;
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.18s ease, transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.loginStage .loginPasswordWrap .loginInput {
+  padding-right: 48px;
+}
+
+.loginStage .loginInput::placeholder {
+  color: #64748b;
+}
+
+.loginStage .loginInput:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.loginStage .loginInput:focus {
+  outline: none;
+  background: linear-gradient(180deg, rgba(26, 33, 50, 0.96) 0%, rgba(16, 21, 34, 0.98) 100%);
+  border-color: rgba(96, 165, 250, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 0 0 3.5px rgba(59, 130, 246, 0.18),
+    0 12px 28px -10px rgba(37, 99, 235, 0.42);
+}
+
+.loginStage .loginPeekBtn {
+  position: absolute;
+  right: 6px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.loginStage .loginPeekBtn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.loginStage .loginPeekBtn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.loginStage .loginPeekBtn:focus-visible {
+  outline: 2px solid rgba(96, 165, 250, 0.85);
+  outline-offset: 2px;
+}
+
+.loginStage .loginSubmitBtn {
+  width: 100%;
+  min-height: 45px;
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 11px;
+  border: 1px solid rgba(147, 197, 253, 0.42);
+  background: linear-gradient(180deg, #4f8ef7 0%, #2563eb 52%, #1d4ed8 100%);
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.25),
+    0 14px 30px -10px rgba(37, 99, 235, 0.65),
+    0 0 24px -6px rgba(96, 165, 250, 0.35);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), filter 0.18s ease, box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.loginStage .loginSubmitBtn:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+    0 18px 36px -10px rgba(37, 99, 235, 0.78),
+    0 0 32px -4px rgba(96, 165, 250, 0.46);
+}
+
+.loginStage .loginSubmitBtn:active:not(:disabled) {
+  transform: translateY(0.5px);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.25),
+    0 8px 18px -8px rgba(37, 99, 235, 0.55);
+}
+
+.loginStage .loginSubmitBtn:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.loginStage .loginSubmitBtn:focus-visible {
+  outline: 2px solid rgba(147, 197, 253, 0.9);
+  outline-offset: 2px;
+}
+
+.loginStage .loginArrow {
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.loginStage .loginSubmitBtn:hover:not(:disabled) .loginArrow {
+  transform: translateX(3px);
+}
+
+.loginStage .loginLinksRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.loginStage .loginLinkDot {
+  color: #475569;
+  font-size: 0.84rem;
+}
+
+.loginStage .loginTextLink {
+  background: none;
+  border: 0;
+  padding: 4px 2px;
+  font-family: var(--font-display);
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: #94a3b8;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.16s ease;
+}
+
+.loginStage .loginTextLink:hover {
+  color: #f8fafc;
+}
+
+.loginStage .loginTextLink:focus-visible {
+  outline: 2px solid rgba(96, 165, 250, 0.85);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.loginStage .loginRecoveryBox {
+  padding: 15px;
+  border-radius: 11px;
+  background: rgba(15, 21, 35, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 0.86rem;
+  line-height: 1.58;
+  color: #cbd5e1;
+}
+
+.loginStage .loginRecoveryBox code {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: #93c5fd;
+}
+
+@media (min-width: 981px) {
+  .loginStage {
+    height: 100vh;
+    max-height: 100vh;
+    overflow: hidden;
+  }
+}
+
+/* Android WebView: keep every tappable control above the sheen/backdrop layers and
+   make taps register instantly (no 3D transform / animation on the card). */
+.loginStage .loginFormStack,
+.loginStage .loginLinksRow,
+.loginStage .loginCardHead { position: relative; z-index: 2; }
+.loginStage button,
+.loginStage a,
+.loginStage input { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.loginStage .loginPeekBtn { z-index: 3; cursor: pointer; }
+.loginStage .loginPeekBtn svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
