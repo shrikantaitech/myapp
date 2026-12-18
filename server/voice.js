@@ -3,12 +3,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { askJson } from './llm.js';
+import { registerAutonomousVoice } from './voice-autonomous.js';
 
 const clean = (v, max = 500) => typeof v === 'string' ? v.trim().slice(0, max) : '';
 const xml = v => String(v ?? '').replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
 const now = () => new Date().toISOString();
 
 export function registerVoice(app) {
+  registerAutonomousVoice(app);
   const dataDir = process.env.DATA_DIR || path.join(process.cwd(), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const storePath = path.join(dataDir, 'voice-calls.json');
@@ -134,6 +136,11 @@ const transcript = await transcribe(
       res.json({ transcript });
     } catch (e) { res.status(502).json({ error: e.message || 'Speech recognition failed.' }); }
   });
+  app.post('/api/voice/speak', async (req, res) => {
+    try { const text = clean(req.body?.text, 2400); if (!text) return res.status(400).json({ error: 'Text is required.' }); const language = clean(req.body?.language, 10) || 'en-IN'; const audio = await speak(text, language); res.json({ audio, audioMime: 'audio/wav' }); }
+    catch (e) { res.status(502).json({ error: e.message || 'Speech generation failed.' }); }
+  });
+
   app.post('/api/voice/respond', async (req, res) => {
     try {
       const message = clean(req.body?.message, 4000);
