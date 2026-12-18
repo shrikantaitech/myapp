@@ -133,7 +133,7 @@ function ReelCard({
                 {post.scenes.map((sc, i) => (
                   <div className="subCard" key={i} style={{ padding: 10 }}>
                     <div className="panelHead">
-                      <b>Scene {i + 1} · {sc.sceneType.replace(/_/g, ' ')}</b>
+                      <b>Scene {i + 1} · {String(sc?.sceneType || 'scene').replace(/_/g, ' ')}</b>
                       <small className="muted">{sc.durationSec || 4.5}s · {sc.transition || 'fade'}</small>
                     </div>
                     <p style={{ margin: '4px 0', fontWeight: 700 }}>{sc.onScreenText}</p>
