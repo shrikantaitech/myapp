@@ -99,8 +99,10 @@ function extractJsonText(raw) {
   return fenced ? fenced[1].trim() : trimmed;
 }
 
-export async function askJson(system, user) {
-  for (const p of providers()) {
+// `prefer` ('gemini' | 'groq' | 'openai') tries that provider first, e.g. Gemini for Marathi/Hindi copy editing.
+export async function askJson(system, user, { prefer } = {}) {
+  const ordered = providers().sort((a, b) => (b.name === prefer) - (a.name === prefer));
+  for (const p of ordered) {
     for (const model of p.models) {
       try {
         const raw = await p.call(model, system, user);

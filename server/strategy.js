@@ -406,6 +406,10 @@ CRITICAL RULES:
   Scene 5 (24-29s): The calmer, in-control owner or team (\"infographic_workflow\")
   Scene 6 (29-34s): Single clear CTA (\"cta_ending\") asking to DM \"${goalObj.keyword}\"
 - Every scene needs \"footageQuery\": 2-5 plain English words to search real stock video of people (e.g. \"shop owner worried phone\", \"receptionist busy phone\", \"customer waiting impatient\", \"smiling woman reading phone\"). Real people, real settings, no screens or graphics. Each scene's footageQuery must differ.
+- "visual" must describe ONLY what a camera can film with real people: faces, hands, phones held in hand, desks, shops, clinics, customers. NEVER animated lines, graphics, UI, screens with apps, overlays, infographics or watercolor effects. Never mention AI, software or dashboards in "visual".
+- footageQuery: describe the person + emotion + place in 3-5 plain English words, no abstract words (no "AI", "automation", "workflow", "CRM").
+- Language quality: write like a native speaker talks to a friend. For Marathi use natural spoken Marathi (e.g. "रात्री १० वाजता पण फोन वाजतोय", "पेशंट दुसऱ्या क्लिनिकला गेला"); never word-by-word translation, never invented phrases, correct grammar. onScreenText must be a short complete natural phrase that a Marathi speaker would actually say. If unsure of a word, use a simple common one or the English word.
+- Always fill qualifyingQuestions with 2-3 non-empty questions, and pinnedComment, firstDmReply and followupDm with non-empty text.
 - Spoken lines sound like a real person talking, conversational, no marketing jargon, no buzzword lists.
 - For Marathi (mr-IN) or Hindi (hi-IN), write natural everyday Devanagari spoken lines (English tech terms like WhatsApp/AI/CRM allowed) and concise punchy onScreenText (max 7 words).
 Return ONLY valid JSON:
@@ -457,6 +461,20 @@ Return ONLY valid JSON:
   const validAi = aiData && aiScenes.length >= 5 && !aiScenes.some(s => !trim(s?.onScreenText, 120) || !trim(s?.voiceover, 400));
 
   const languageCode = validAi && ['mr-IN', 'hi-IN', 'en-IN'].includes(aiData.languageCode) ? aiData.languageCode : resolvedLang;
+  // Native-speaker polish for Marathi/Hindi: the first model drafts the idea, a second pass fixes unnatural wording.
+  if (validAi && ['mr-IN', 'hi-IN'].includes(languageCode)) {
+    const langName = languageCode === 'mr-IN' ? 'Marathi' : 'Hindi';
+    const polished = await askJson(
+      `You are a native ${langName} copy editor for Instagram Reels spoken in Maharashtra/India. Rewrite each line so it sounds like a real person speaking naturally to a friend: simple everyday words, correct grammar and gender, no literal word-by-word translation, no invented or odd phrases, no formal/bookish words. Keep the meaning, keep the same number of scenes, keep onScreenText under 7 words as a complete natural phrase, keep English tech words (WhatsApp, AI, DM, CRM, booking, appointment) as people actually say them. Keep any DM keyword exactly as given. Return ONLY JSON: {"hook":"...","scenes":[{"onScreenText":"...","voiceover":"..."}]}`,
+      JSON.stringify({ hook: aiData.hook, scenes: aiScenes.map(s => ({ onScreenText: s.onScreenText, voiceover: s.voiceover })) }),
+      { prefer: 'gemini' }
+    );
+    const ps = polished?.data?.scenes;
+    if (Array.isArray(ps) && ps.length === aiScenes.length && ps.every(x => trim(x?.onScreenText, 120) && trim(x?.voiceover, 400))) {
+      ps.forEach((x, i) => { aiScenes[i].onScreenText = x.onScreenText; aiScenes[i].voiceover = x.voiceover; });
+      if (trim(polished.data.hook, 160)) aiData.hook = polished.data.hook;
+    }
+  }
   const rawScenes = validAi ? aiScenes : fallback.scenes;
   const scenes = rawScenes.map((s, idx) => ({
     sceneType: trim(s.sceneType, 40) || fallback.scenes[idx]?.sceneType || 'product_ui_demo',
@@ -505,8 +523,10 @@ Return ONLY valid JSON:
     pinnedComment: validAi ? (trim(aiData.pinnedComment, 280) || fallback.pinnedComment) : fallback.pinnedComment,
     firstDmReply: validAi ? (trim(aiData.firstDmReply, 400) || fallback.firstDmReply) : fallback.firstDmReply,
     followupDm: validAi ? (trim(aiData.followupDm, 400) || fallback.followupDm) : fallback.followupDm,
-    qualifyingQuestions: validAi && Array.isArray(aiData.qualifyingQuestions) && aiData.qualifyingQuestions.length
-      ? aiData.qualifyingQuestions.slice(0, 3).map(q => trim(q, 180))
+    qualifyingQuestions: (validAi && Array.isArray(aiData.qualifyingQuestions)
+      ? aiData.qualifyingQuestions.map(q => trim(q, 180)).filter(Boolean).slice(0, 3)
+      : []).length
+      ? aiData.qualifyingQuestions.map(q => trim(q, 180)).filter(Boolean).slice(0, 3)
       : fallback.qualifyingQuestions
   };
 }
