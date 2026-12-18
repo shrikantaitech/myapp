@@ -159,3 +159,35 @@
 .voiceWorkspace .voiceMicButton:disabled{
   opacity:1;background:#26364C;color:#8FA0B8;box-shadow:none;cursor:not-allowed
 }
+/* ---- Live Voice Agent + Outbound Calls: dark-shell fixes ---- */
+
+/* Language dropdown and form fields */
+.voiceWorkspace .voiceComposer select,
+.voiceWorkspace .voiceCallForm input,
+.voiceWorkspace .voiceCallForm select,
+.voiceWorkspace .voiceCallForm textarea{
+  background:#0B1423;color:#EDF4FF;
+  border:1px solid rgba(148,163,184,.24);color-scheme:dark
+}
+.voiceWorkspace .voiceComposer select option,
+.voiceWorkspace .voiceCallForm select option{background:#0B1423;color:#EDF4FF}
+.voiceWorkspace .voiceCallForm input::placeholder,
+.voiceWorkspace .voiceCallForm textarea::placeholder{color:#8191AA}
+.voiceWorkspace .voiceComposer label,
+.voiceWorkspace .voiceCallForm label{color:#E7EEF9}
+.voiceWorkspace .voiceConsent{color:#A0AEC4}
+
+/* Clear / Refresh buttons */
+.voiceWorkspace .voiceClear,
+.voiceWorkspace .voiceRefresh{
+  background:#17253A;border:1px solid rgba(148,163,184,.22);color:#C0CDE0
+}
+.voiceWorkspace .voiceClear:hover,
+.voiceWorkspace .voiceRefresh:hover{background:#20334F;color:#fff}
+
+/* "Android microphone access" hint card */
+.voiceWorkspace .voiceHint{
+  background:#111C2E;border:1px solid rgba(148,163,184,.2)
+}
+.voiceWorkspace .voiceHint>b{color:#F1F5FC}
+.voiceWorkspace .voiceHint p{color:#A0AEC4}
