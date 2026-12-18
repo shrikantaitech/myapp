@@ -19,19 +19,81 @@ export function registerVoice(app) {
   const twilioReady = () => Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM_NUMBER && process.env.PUBLIC_BASE_URL);
   const sarvamReady = () => Boolean(process.env.SARVAM_API_KEY);
 
-  async function transcribe(buffer, mime = 'audio/webm', languageCode = '') {
-    if (!sarvamReady()) throw new Error('Sarvam voice is not configured on the server.');
-    const form = new FormData();
-    const ext = mime.includes('wav') ? 'wav' : mime.includes('mp4') ? 'm4a' : 'webm';
-    form.append('file', new Blob([buffer], { type: mime }), `voice.${ext}`);
-    form.append('model', 'saaras:v4');
-    form.append('mode', 'codemix');
-    if (languageCode && /^[a-z]{2}-IN$/i.test(languageCode)) form.append('language_code', languageCode);
-    const r = await fetch('https://api.sarvam.ai/speech-to-text', { method: 'POST', headers: { 'api-subscription-key': process.env.SARVAM_API_KEY }, body: form, signal: AbortSignal.timeout(35000) });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.message || data.error?.message || `Sarvam transcription failed (${r.status}).`);
-    return clean(data.transcript, 4000);
+  
+async function transcribe(buffer, mime = 'audio/webm', languageCode = '') {
+  if (!sarvamReady()) {
+    throw new Error('Sarvam voice is not configured on the server.');
   }
+
+  // Remove codec parameters such as ;codecs=opus
+  const normalizedMime = String(mime || 'audio/webm')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+
+  const allowedMimes = [
+    'audio/webm',
+    'audio/ogg',
+    'audio/mp4',
+    'audio/wav',
+    'audio/mpeg',
+    'audio/aac',
+    'audio/opus'
+  ];
+
+  if (!allowedMimes.includes(normalizedMime)) {
+    throw new Error(`Unsupported audio format: ${normalizedMime}`);
+  }
+
+  const ext = {
+    'audio/webm': 'webm',
+    'audio/ogg': 'ogg',
+    'audio/mp4': 'm4a',
+    'audio/wav': 'wav',
+    'audio/mpeg': 'mp3',
+    'audio/aac': 'aac',
+    'audio/opus': 'opus'
+  }[normalizedMime];
+
+  const form = new FormData();
+
+  form.append(
+    'file',
+    new Blob([buffer], { type: normalizedMime }),
+    `voice.${ext}`
+  );
+
+  form.append('model', 'saaras:v4');
+  form.append('mode', 'codemix');
+
+  if (languageCode && /^[a-z]{2}-IN$/i.test(languageCode)) {
+    form.append('language_code', languageCode);
+  }
+
+  const r = await fetch(
+    'https://api.sarvam.ai/speech-to-text',
+    {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': process.env.SARVAM_API_KEY
+      },
+      body: form,
+      signal: AbortSignal.timeout(35000)
+    }
+  );
+
+  const data = await r.json().catch(() => ({}));
+
+  if (!r.ok) {
+    throw new Error(
+      data.message ||
+      data.error?.message ||
+      `Sarvam transcription failed (${r.status}).`
+    );
+  }
+
+  return clean(data.transcript, 4000);
+}
 
   async function speak(text, languageCode = 'en-IN') {
     if (!sarvamReady()) throw new Error('Sarvam voice is not configured on the server.');
@@ -58,7 +120,16 @@ export function registerVoice(app) {
     try {
       if (!Buffer.isBuffer(req.body) || req.body.length < 100) return res.status(400).json({ error: 'No audio received. Please record a short message.' });
       if (req.body.length > 8 * 1024 * 1024) return res.status(413).json({ error: 'Audio is too large. Keep each turn under 25 seconds.' });
-      const transcript = await transcribe(req.body, req.headers['content-type'] || 'audio/webm', clean(req.query.language, 10));
+      const audioMime = String(req.headers['content-type'] || 'audio/webm')
+  .split(';')[0]
+  .trim()
+  .toLowerCase();
+
+const transcript = await transcribe(
+  req.body,
+  audioMime,
+  clean(req.query.language, 10)
+);
       if (!transcript) return res.status(422).json({ error: 'I could not hear clear speech. Please try again.' });
       res.json({ transcript });
     } catch (e) { res.status(502).json({ error: e.message || 'Speech recognition failed.' }); }

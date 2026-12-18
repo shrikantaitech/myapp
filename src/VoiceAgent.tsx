@@ -21,7 +21,24 @@ function playBase64(encoded: string) {
   const audio = new Audio(url); audio.onended = () => URL.revokeObjectURL(url); void audio.play();
 }
 const formatDate = (value: string) => new Date(value).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+function normalizeAudioMime(mime: string): string {
+  const normalized = (mime || 'audio/webm')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
 
+  const allowed = [
+    'audio/webm',
+    'audio/ogg',
+    'audio/mp4',
+    'audio/wav',
+    'audio/mpeg',
+    'audio/aac',
+    'audio/opus'
+  ];
+
+  return allowed.includes(normalized) ? normalized : 'audio/webm';
+}
 export default function VoiceAgent() {
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   const [calls, setCalls] = useState<VoiceCall[]>([]);
@@ -52,7 +69,19 @@ export default function VoiceAgent() {
   const sendAudio = async (blob: Blob) => {
     setWorking(true); setError(''); setNotice('Recognising your speech…');
     try {
-      const tr = await fetch(`${API}/api/voice/transcribe?language=${encodeURIComponent(language)}`, { method: 'POST', headers: { ...headers(), 'Content-Type': blob.type || 'audio/webm' }, body: blob });
+const audioMime = normalizeAudioMime(blob.type);
+
+const tr = await fetch(
+  `${API}/api/voice/transcribe?language=${encodeURIComponent(language)}`,
+  {
+    method: 'POST',
+    headers: {
+      ...headers(),
+      'Content-Type': audioMime
+    },
+    body: blob
+  }
+);
       const td = await tr.json().catch(() => ({}));
       if (!tr.ok) throw new Error(td.error || 'Speech recognition failed.');
       const userMessage = String(td.transcript || '').trim();
@@ -71,10 +100,33 @@ export default function VoiceAgent() {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error('This Android WebView does not support microphone recording. Update Android System WebView and try again.');
       const audioStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       stream.current = audioStream;
-      const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(t => MediaRecorder.isTypeSupported(t));
-      const mr = new MediaRecorder(audioStream, mime ? { mimeType: mime } : undefined);
+      const supportedMime = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4'
+].find(type => MediaRecorder.isTypeSupported(type));
+
+const mr = supportedMime
+  ? new MediaRecorder(audioStream, { mimeType: supportedMime })
+  : new MediaRecorder(audioStream);
       chunks.current = []; mr.ondataavailable = e => { if (e.data.size) chunks.current.push(e.data); };
-      mr.onstop = () => { const blob = new Blob(chunks.current, { type: mr.mimeType || 'audio/webm' }); audioStream.getTracks().forEach(t => t.stop()); stream.current = null; if (blob.size) void sendAudio(blob); else { setWorking(false); setNotice(''); } };
+mr.onstop = () => {
+  const mimeType = normalizeAudioMime(mr.mimeType);
+
+  const blob = new Blob(chunks.current, {
+    type: mimeType
+  });
+
+  audioStream.getTracks().forEach(t => t.stop());
+  stream.current = null;
+
+  if (blob.size > 0) {
+    void sendAudio(blob);
+  } else {
+    setWorking(false);
+    setNotice('');
+  }
+};
       recorder.current = mr; mr.start(500); setRecording(true); setNotice('Listening… Tap Stop when you finish speaking.');
       window.setTimeout(() => { if (mr.state === 'recording') { mr.stop(); setRecording(false); } }, 25000);
     } catch (e) { setError((e as Error).message); setNotice(''); }
