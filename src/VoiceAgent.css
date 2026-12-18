@@ -86,3 +86,43 @@
 .voiceAutoSession small{font-size:11px;color:#777}.voiceAutoSession.active{background:#f4f7fa;border-radius:8px}
 @media(max-width:900px){.voiceAutoGrid{grid-template-columns:1fr}.voiceAutoPanel{min-height:540px}.voiceAutoMessages{min-height:300px}}
 @media(max-width:560px){.voiceAutoComposer{flex-direction:column}.voiceAutoComposer .voicePrimary{width:100%}.voiceAutoActions{align-items:flex-start;flex-direction:column}}
+
+
+/* AI Employee: make every control follow the existing dark Growth OS shell.
+   The workspace shell is dark; the earlier white input/dropdown overrides caused
+   the visual mismatch visible in the user's screenshot. */
+.voiceWorkspace .voiceAutoPanel .voiceAutoComposer input{
+  background:#0B1423!important;color:#EDF4FF!important;
+  border:1px solid rgba(148,163,184,.24)!important;
+  color-scheme:dark;box-shadow:inset 0 1px 2px rgba(0,0,0,.18)
+}
+.voiceWorkspace .voiceAutoPanel .voiceAutoComposer input::placeholder{color:#8191AA!important;opacity:1}
+.voiceWorkspace .voiceAutoPanel .voiceAutoComposer input:focus{
+  outline:2px solid rgba(66,153,225,.28);border-color:#42A9E8!important
+}
+.voiceWorkspace .voiceAutoPanel .voiceAutoActions .voiceRefresh{
+  background:#17253A!important;border:1px solid rgba(148,163,184,.22)!important;
+  color:#C0CDE0!important;box-shadow:none!important
+}
+.voiceWorkspace .voiceAutoPanel .voiceAutoActions .voiceRefresh:hover:not(:disabled){
+  background:#20334F!important;color:#fff!important
+}
+.voiceWorkspace .voiceAutoPanel .voiceAutoActions select{
+  background:#0B1423!important;color:#EDF4FF!important;
+  border:1px solid rgba(148,163,184,.24)!important;color-scheme:dark
+}
+.voiceWorkspace .voiceAutoPanel .voiceAutoActions label{color:#A0AEC4!important}
+.voiceWorkspace .voiceAutoPanel .voiceAutoMessages{color:#E7EEF9}
+.voiceWorkspace .voiceAutoPanel .voiceEmpty b{color:#F1F5FC!important}
+.voiceWorkspace .voiceAutoPanel .voiceEmpty p{color:#A0AEC4!important}
+.voiceWorkspace .voiceAutoPanel .voiceAutoSession{
+  background:transparent!important;color:#E7EEF9!important;
+  border-bottom:1px solid rgba(148,163,184,.16)!important
+}
+.voiceWorkspace .voiceAutoPanel .voiceAutoSession b{color:#F1F5FC!important}
+.voiceWorkspace .voiceAutoPanel .voiceAutoSession small{color:#9EADC3!important}
+.voiceWorkspace .voiceAutoPanel .voiceAutoSession.active,
+.voiceWorkspace .voiceAutoPanel .voiceAutoSession:hover{background:#1B2B42!important}
+.voiceWorkspace .voiceAutoPanel .voiceCallStatus{
+  background:#26364C!important;color:#C4D0E1!important
+}
