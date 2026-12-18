@@ -16,11 +16,12 @@ import Social from './Social';
 import StrategyWorkspace from './StrategyWorkspace';
 import PerformanceAnalytics from './PerformanceAnalytics';
 import RevenueAttribution from './RevenueAttribution';
+import RevenueOS from './RevenueOS';
 import Outreach from './Outreach';
 import SalesIntelligence from './SalesIntelligence';
 import PublicGrowth from './PublicGrowth';
 
-type Tab = 'dashboard' | 'strategy' | 'studio' | 'calendar' | 'performance' | 'leads' | 'revenue' | 'advisor' | 'more';
+type Tab = 'dashboard' | 'strategy' | 'studio' | 'calendar' | 'performance' | 'leads' | 'revenue' | 'revenueos' | 'advisor' | 'more';
 type LeadSubTab = 'crm' | 'discover' | 'outreach' | 'sales_ai' | 'proposals' | 'followups' | 'autopilot';
 
 type Bootstrap = {
@@ -41,6 +42,7 @@ const NAV: { id: Tab; icon: string; label: string }[] = [
   { id: 'performance', icon: 'chart', label: 'Instagram Performance' },
   { id: 'leads', icon: 'users', label: 'Lead Management' },
   { id: 'revenue', icon: 'wallet', label: 'Revenue Analytics' },
+  { id: 'revenueos', icon: 'spark', label: 'Revenue Autopilot' },
   { id: 'advisor', icon: 'spark', label: 'AI Growth Advisor' }
 ];
 
@@ -473,6 +475,7 @@ function FounderWorkspace() {
         </>}
 
         {tab === 'revenue' && <RevenueAttribution />}
+        {tab === 'revenueos' && <RevenueOS />}
         {tab === 'advisor' && <Growth />}
 
         {tab === 'more' && (

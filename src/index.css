@@ -1,33 +1,51 @@
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Inter, Arial, sans-serif;
-  color: #172033;
-  background: #f5f6f8;
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --bg: #f6f8fb;
+  --surface: #ffffff;
+  --surface-muted: #f8fafc;
+  --surface-subtle: #f1f5f9;
+  --slate-950: #090d16;
+  --slate-900: #111623;
+  --slate-800: #1a2234;
+  --line: #e2e8f0;
+  --line-strong: #cbd5e1;
+  --text: #0f172a;
+  --muted: #475569;
+  --subtle: #64748b;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --electric: #3b82f6;
+
+  --green: #15803d;
+  --green-soft: #f0fdf4;
+  --amber: #b45309;
+  --amber-soft: #fffbeb;
+  --red: #b91c1c;
+  --red-soft: #fef2f2;
+
+  font-family: var(--font-sans);
+  color: var(--text);
+  background: var(--bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  font-optical-sizing: auto;
   font-weight: 400;
-  --bg: #f5f6f8;
-  --panel: #ffffff;
-  --panel2: #f8fafc;
-  --line: #e5e8ee;
-  --muted: #667085;
-  --text: #172033;
-  --blue: #1769e0;
-  --blue2: #0b57c5;
-  --teal: #0f8b83;
-  --gold: #a66b12;
-  --red: #c43845;
-  --green: #16835d;
 }
+
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body, #root { margin: 0; min-width: 320px; min-height: 100%; width: 100%; }
-body { background: var(--bg); color: var(--text); line-height: 1.55; }
+body { background: var(--bg); color: var(--text); line-height: 1.55; font-family: var(--font-sans); }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
-button:disabled { opacity: .55; cursor: not-allowed; }
+button:disabled { opacity: 0.55; cursor: not-allowed; }
 a { color: inherit; }
-h1, h2, h3, p { margin: 0; }
-::selection { background: #cfe2ff; color: #102a56; }
-:focus-visible { outline: 3px solid rgba(23,105,224,.28); outline-offset: 2px; }
+h1, h2, h3, h4, p { margin: 0; }
+h1, h2, h3, h4 { font-family: var(--font-display); text-wrap: balance; }
+::selection { background: #dbeafe; color: #0f172a; }
+:focus-visible { outline: 2px solid var(--electric); outline-offset: 2px; }
