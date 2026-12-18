@@ -112,7 +112,7 @@ export function registerSocial(app, { getDb, save, log, id }) {
       }
       if (state !== 'FINISHED') throw new Error('Media processing timed out.');
       post.igId = (await ig(`${env.IG_USER_ID}/media_publish`, { creation_id: container })).id;
-      post.status = 'published'; post.error = '';
+      post.status = 'published'; post.error = ''; post.publishedAt = new Date().toISOString();
       log('social_published', { postId: post.id });
     } catch (error) {
       post.status = 'failed'; post.error = error.message.slice(0, 300); save();

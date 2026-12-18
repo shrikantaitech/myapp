@@ -11,6 +11,7 @@ import path from 'path';
 import { rankLeads } from './ml.js';
 import { registerGrowth } from './growth.js';
 import { registerSocial } from './social.js';
+import { registerRevenue } from './revenue.js';
 import { verifyBusiness, qualify } from './verify.js';
 import { aiConfigured } from './llm.js';
 import { serpBusinesses } from './serp.js';
@@ -57,7 +58,7 @@ const corsMiddleware = cors((req, cb) => {
   cb(ok ? null : new Error('Origin not allowed'), { origin: ok });
 });
 app.use(corsMiddleware);
-app.use(express.json({ limit: '80kb' }));
+app.use(express.json({ limit: '80kb', verify: (req, _res, buf) => { req.rawBody = buf; } })); // rawBody is needed to verify Razorpay / Meta webhook signatures
 app.use(rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false }));
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -163,6 +164,7 @@ app.get('/api/bootstrap', (_req, res) => {
 
 registerGrowth(app, () => db);
 registerSocial(app, { getDb: () => db, save, log, id });
+registerRevenue(app, { getDb: () => db, save, log, id });
 app.get('/api/insights', (_req, res) => res.json(rankLeads(db)));
 
 app.get('/api/leads', (req, res) => {

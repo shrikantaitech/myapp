@@ -1,0 +1,20 @@
+.ros { display: grid; gap: 16px; }
+.ros-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.ros-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 12px 0; }
+.ros-tiles > div { background: var(--surface-muted); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 2px; }
+.ros-tiles small, .ros-tiles span, .ros-hint, .ros-offers small, .ros-history small { color: var(--subtle); font-size: .8rem; }
+.ros-tiles b { font-size: 1.4rem; color: var(--text); }
+.ros-next { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 6px; color: var(--muted); }
+.ros-form { display: grid; gap: 8px; margin: 12px 0; }
+.ros-form input, .ros-form select, .ros-form textarea { font: inherit; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); color: var(--text); min-width: 0; }
+.ros-form textarea { min-height: 64px; resize: vertical; }
+.ros-offers, .ros-checks, .ros-history { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.ros-offers li { border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 8px; background: var(--surface); }
+.ros-offers li.off { opacity: .6; }
+.ros-offers code, .ros-hint code { word-break: break-all; font-size: .78rem; background: var(--surface-subtle); padding: 3px 6px; border-radius: 6px; }
+.ros-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.ros-offers .empty { color: var(--subtle); border-style: dashed; }
+.ros-checks li { display: flex; gap: 8px; color: var(--muted); }
+.ros-checks li.ok { color: var(--green); }
+.ros-history li { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.ros-error { background: var(--amber-soft); color: var(--amber); border-radius: 10px; padding: 10px 12px; }

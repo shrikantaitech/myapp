@@ -206,3 +206,17 @@ export type AcquisitionAudit = { mode: 'rules-based' | 'ai-assisted'; provider?:
 export const getSalesIntelligence = () => call<SalesIntelligence>('/api/sales/intelligence');
 export const generateSalesPitch = (leadId: string) => call<SalesPitch>('/api/sales/pitch', { body: { leadId } });
 export const createAcquisitionAudit = (leadId: string) => call<AcquisitionAudit>('/api/sales/audit', { body: { leadId } });
+
+// ---- Revenue Autopilot: offers, tracked links, Razorpay, daily report ----
+export type Offer = { id: string; slug: string; name: string; description: string; kind: 'product' | 'service' | 'affiliate'; price: number; url: string; deliveryUrl: string; keyword: string; active: boolean; createdAt: string; stats: { clicks: number } };
+export type OfferInput = Pick<Offer, 'name' | 'description' | 'kind' | 'price' | 'url' | 'deliveryUrl' | 'keyword'>;
+export type DailyReport = { day: string; generatedAt: string; revenueToday: number; salesToday: number; revenueMonth: number; leadsToday: number; clicksToday: number; clicks7: number; reach7: number; postsToday: number; pendingPayments: number; topReel: { id: string; hook: string; revenue: number; reach: number } | null; next: string[] };
+export type OsStatus = { baseUrl: string; checks: { key: string; label: string; ok: boolean }[]; webhooks: { razorpay: string; instagram: string } };
+export const getOffers = () => call<{ offers: Offer[] }>('/api/offers');
+export const createOffer = (input: OfferInput) => call<{ offer: Offer }>('/api/offers', { body: input });
+export const updateOffer = (id: string, patch: Partial<Offer>) => call<{ offer: Offer }>(`/api/offers/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch });
+export const deleteOffer = (id: string) => call<{ ok: boolean }>(`/api/offers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const getOsStatus = () => call<OsStatus>('/api/revenue-os/status');
+export const getTodayReport = () => call<{ report: DailyReport }>('/api/revenue-os/today');
+export const getReports = () => call<{ reports: DailyReport[] }>('/api/revenue-os/reports');
+export const generateReport = () => call<{ report: DailyReport }>('/api/revenue-os/report', { method: 'POST', body: {} });

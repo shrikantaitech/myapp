@@ -87,7 +87,7 @@ export const verifySignature = (raw, header, secret) => {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 };
 
-export const matchesKeyword = (text, keyword = 'AI') => new RegExp(`\\b${keyword.replace(/[^\p{L}\p{N}]/gu, '')}\\b`, 'iu').test(String(text || ''));
+export const matchesKeyword = (text, keyword = 'AI') => [].concat(keyword).some(k => { const w = String(k).replace(/[^\p{L}\p{N}]/gu, ''); return w && new RegExp(`\\b${w}\\b`, 'iu').test(String(text || '')); });
 
 // Fixed wording on purpose: no AI, so it can never invent a price, result or promise.
 export function replyText(text, link) {
@@ -98,7 +98,10 @@ export function replyText(text, link) {
 
 // ctx: { env, getDb, save, log, id, igJson, igGet, link, keyword }
 export async function handleWebhook(body, ctx) {
-  const { env, getDb, save, log, id, igJson, igGet, link, keyword } = ctx;
+  const { env, getDb, save, log, id, igJson, igGet, link, keyword, reply } = ctx;
+  // link may be a string or (text, meta) => string; reply may return null to fall back to the default wording.
+  const linkFor = (text, meta) => typeof link === 'function' ? link(text, meta) : link;
+  const messageFor = (text, meta) => { const l = linkFor(text, meta); return (typeof reply === 'function' && reply(text, l)) || replyText(text, l); };
   if (env.IG_AUTO_REPLY === 'off') return;
   const db = getDb();
   const contacts = (db.igContacts ||= {});
@@ -133,7 +136,7 @@ export async function handleWebhook(body, ctx) {
       if (contacts[key] && contacts[key].at > day(Date.now())) continue; // one answer per person per day
       remember(key); // claimed first so a webhook retry cannot answer twice
       try {
-        await igJson(`${own}/messages`, { recipient: { id: sender }, message: { text: replyText(msg.text, link) } });
+        await igJson(`${own}/messages`, { recipient: { id: sender }, message: { text: messageFor(msg.text, {}) } });
         const profile = await igGet(sender, { fields: 'username' }).catch(() => ({}));
         await capture(sender, profile.username, 'DM', msg.text);
         log('instagram_auto_reply', { kind: 'dm' });
@@ -148,7 +151,7 @@ export async function handleWebhook(body, ctx) {
       if (contacts[key]) continue;
       remember(key);
       try {
-        await igJson(`${own}/messages`, { recipient: { comment_id: c.id }, message: { text: replyText(c.text, link) } });
+        await igJson(`${own}/messages`, { recipient: { comment_id: c.id }, message: { text: messageFor(c.text, { mediaId: c.media?.id }) } });
         await capture(c.from?.id || c.id, c.from?.username, 'comment', c.text);
         log('instagram_auto_reply', { kind: 'comment' });
       } catch (error) { delete contacts[key]; console.warn(`Comment auto-reply failed: ${error.message}`); }
