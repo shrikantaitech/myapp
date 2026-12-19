@@ -26,8 +26,9 @@ import CoFounder from './CoFounder';
 import PublicGrowth from './PublicGrowth';
 import ErrorBoundary from './ErrorBoundary';
 import VoiceAgent from './VoiceAgent';
+import BusinessDevelopmentOS from './BusinessDevelopmentOS';
 
-type Tab = 'dashboard' | 'voice' | 'cofounder' | 'strategy' | 'studio' | 'calendar' | 'performance' | 'leads' | 'revenue' | 'revenueos' | 'advisor' | 'more';
+type Tab = 'dashboard' | 'voice' | 'cofounder' | 'strategy' | 'studio' | 'calendar' | 'performance' | 'leads' | 'revenue' | 'revenueos' | 'advisor' | 'bdos' | 'more';
 type LeadSubTab = 'crm' | 'discover' | 'outreach' | 'sales_ai' | 'proposals' | 'followups' | 'autopilot';
 
 type Bootstrap = {
@@ -49,6 +50,7 @@ const NAV: { id: Tab; icon: string; label: string }[] = [
   { id: 'calendar', icon: 'calendar', label: 'Content Calendar' },
   { id: 'performance', icon: 'chart', label: 'Instagram Performance' },
   { id: 'leads', icon: 'users', label: 'Lead Management' },
+  { id: 'bdos', icon: 'compass', label: 'Client Acquisition OS' },
   { id: 'revenue', icon: 'wallet', label: 'Revenue Analytics' },
   { id: 'revenueos', icon: 'spark', label: 'Revenue Autopilot' },
   { id: 'advisor', icon: 'spark', label: 'AI Growth Advisor' }
@@ -836,6 +838,7 @@ function FounderWorkspace() {
           {tab === 'revenue' && <RevenueAttribution />}
           {tab === 'revenueos' && <RevenueOS />}
           {tab === 'advisor' && <Growth />}
+          {tab === 'bdos' && <BusinessDevelopmentOS />}
 
           {tab === 'more' && (
             <section className="morePage">
